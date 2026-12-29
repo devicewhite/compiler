@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - "hook-args"
+      - "neon"
     paths:
       - ".github/workflows/release.yml"
       - "tests/release/**"
