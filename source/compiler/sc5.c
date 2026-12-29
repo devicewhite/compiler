@@ -173,7 +173,8 @@ static char *hookerrmsg[] = {
 /*114*/  "hook for \"%s\" calls the next link, but there is no next hook or public definition\n",
 /*115*/  "hook chain for \"%s\" conflicts with another hook chain (%s)\n",
 /*116*/  "hook declaration for \"%s\" must have a body\n",
-/*117*/  "\"__args__\" %s\n"
+/*117*/  "\"__args__\" %s\n",
+/*118*/  "\"#module\" %s\n"
 };
 
 static char *warnmsg[] = {

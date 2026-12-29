@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+value=1111
+
+hookmodule_switch.amx returns 0
+  """,
+  'should_fail': False
+}

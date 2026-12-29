@@ -246,12 +246,24 @@ static char reportname[_MAX_PATH];/* report file name */
 /*   }                                                                */
 /*                                                                    */
 /* defines a stock function with a generated name                     */
-/* ("<file><number>_<target>", for example "debug1_print" for the     */
+/* ("<module><number>_<target>", for example "debug1_print" for the   */
 /* first hook declared in debug.pwn). No text is injected into the    */
 /* source: the generated function is parsed from the user's own       */
 /* declaration, so error and warning lines are the user's lines, and  */
 /* the generated name is hidden in diagnostics (see                   */
 /* funcdisplayname()).                                                */
+/*                                                                    */
+/* The module part defaults to the file base name, but a              */
+/* "#module <name>" directive aliases it for the hooks below it in    */
+/* that file, so a file with a long name can keep its generated       */
+/* names short ("#module dbg" in a_very_long_module_name.pwn gives    */
+/* "dbg1_print"). The alias is per file: an #include starts with its  */
+/* own file name again and its "#module" does not leak back into the  */
+/* including file, whose alias resumes where it left off. The number  */
+/* counts per module name across the whole compilation, so switching  */
+/* alias mid-file and back resumes the first alias's count, and two   */
+/* files that declare the same "#module" name share one counter       */
+/* instead of colliding.                                              */
 /*                                                                    */
 /* The compiler keeps, for every hooked name, its current "owner":    */
 /* the function that a call to that name resolves to at the current   */
@@ -268,7 +280,7 @@ static char reportname[_MAX_PATH];/* report file name */
 /* chains onto it the same way, so the two styles compose.            */
 /*                                                                    */
 /* The compiler parses the source twice (statFIRST, then statWRITE),  */
-/* so the owner table and the per-file counters are rebuilt from      */
+/* so the owner table and the module counters and aliases are rebuilt from      */
 /* scratch in every pass (hook_reset(), called from resetglobals()).  */
 /* The generated-name -> target map only exists to hide generated     */
 /* names in diagnostics; it survives between passes because symbols   */
@@ -309,10 +321,21 @@ typedef struct s_hookowner {
 } hookowner;
 
 typedef struct s_hookcounter {
-  short fnumber;            /* file identity (fcurrent), not the file name */
-  int count;                /* hooks declared in that file so far */
+  char prefix[_MAX_PATH];   /* module name the count belongs to */
+  int count;                /* hooks generated under that module so far */
   struct s_hookcounter *next;
 } hookcounter;
+
+/* The "#module" alias in effect in one file, keyed by the file
+ * identity (fcurrent) exactly like the counters were: it survives
+ * returning from an #include, and including the same file again is a
+ * new file identity with no alias until its own "#module" is seen.
+ */
+typedef struct s_hookmodule {
+  short fnumber;            /* file identity (fcurrent) */
+  char name[sNAMEMAX+1];    /* alias for generated hook names */
+  struct s_hookmodule *next;
+} hookmodule;
 
 typedef struct s_hookgenerated {
   char generated[sNAMEMAX+1];
@@ -356,6 +379,7 @@ typedef struct s_hookcbchain {
 
 static hookowner *hook_owners=NULL;
 static hookcounter *hook_counters=NULL;
+static hookmodule *hook_modules=NULL;
 static hookgenerated *hook_generated=NULL;
 static hookcbchain *hookcb_chains=NULL;
 static int hookcb_pass_started=FALSE;
@@ -390,6 +414,11 @@ SC_FUNC void hook_reset(void)
     hookcounter *next=hook_counters->next;
     free(hook_counters);
     hook_counters=next;
+  } /* while */
+  while(hook_modules!=NULL) {
+    hookmodule *next=hook_modules->next;
+    free(hook_modules);
+    hook_modules=next;
   } /* while */
   hookcb_pass_started=FALSE;
 }
@@ -670,35 +699,134 @@ static int hook_resolve_define(const char *target,char *effective,
 #endif
 }
 
-/* Next hook number for the current file. The counter is keyed by the
- * file identity (fcurrent), so it survives returning from an #include
- * and resets when another file starts hooking. Including the same file
- * again is a new file identity and therefore a fresh counter.
+/* The "#module" alias in effect in the current file, or NULL when the
+ * file has not declared one and the file base name is the module name.
  */
-static int hook_next_number(void)
+static const char *hook_module_name(void)
+{
+  hookmodule *entry;
+  for(entry=hook_modules; entry!=NULL; entry=entry->next)
+    if(entry->fnumber==fcurrent)
+      return entry->name;
+  return NULL;
+}
+
+/* Handle a "#module <name>" directive: alias the module part of the
+ * generated hook names for the hooks below it in this file, until the
+ * next "#module" in the same file or the end of the file. "text" is
+ * the rest of the directive line, parsed literally here (a module
+ * name is not macro-expanded, exactly like a "#pragma rational" tag).
+ *
+ * The alias must be a single plain identifier: a letter or underscore
+ * followed by letters, digits and underscores, at most sNAMEMAX
+ * characters. The public character "@" is rejected on purpose: an
+ * "@"-prefixed name is a public function, and hook links are stock.
+ * Anything else -- no name, an invalid identifier, an overlong name
+ * or extra text after the name -- is error 118 on the directive's own
+ * line and leaves the previous alias (or the file name) in effect, in
+ * both passes, so the generated names cannot diverge between passes.
+ */
+SC_FUNC void hook_set_module(const char *text)
+{
+  char name[128];
+  char detail[192];
+  const char *ptr=text;
+  hookmodule *entry;
+  int len;
+  int i;
+
+  while(*ptr<=' ' && *ptr!='\0')
+    ptr++;
+  if(*ptr=='\0') {
+    sc_error(118,"requires a module name, as in \"#module shortname\"");
+    return;
+  } /* if */
+  len=0;
+  while(ptr[len]>' ')
+    len++;
+  if(len>=(int)sizeof name) {
+    memcpy(name,ptr,sizeof name-1);
+    name[sizeof name-1]='\0';
+  } else {
+    memcpy(name,ptr,len);
+    name[len]='\0';
+  } /* if */
+  ptr+=len;
+  while(*ptr<=' ' && *ptr!='\0')
+    ptr++;
+  if(*ptr!='\0') {
+    snprintf(detail,sizeof detail,
+             "takes a single module name, but found extra text after \"%s\"",
+             name);
+    sc_error(118,detail);
+    return;
+  } /* if */
+  if(len>sNAMEMAX) {
+    snprintf(detail,sizeof detail,
+             "name \"%s\" is too long for a module name (maximum %d characters)",
+             name,sNAMEMAX);
+    sc_error(118,detail);
+    return;
+  } /* if */
+  if(!isalpha((unsigned char)name[0]) && name[0]!='_') {
+    snprintf(detail,sizeof detail,
+             "name \"%s\" is not a valid identifier",name);
+    sc_error(118,detail);
+    return;
+  } /* if */
+  for(i=1; name[i]!='\0'; i++)
+    if(!isalnum((unsigned char)name[i]) && name[i]!='_') {
+      snprintf(detail,sizeof detail,
+               "name \"%s\" is not a valid identifier",name);
+      sc_error(118,detail);
+      return;
+    } /* if */
+
+  for(entry=hook_modules; entry!=NULL; entry=entry->next)
+    if(entry->fnumber==fcurrent)
+      break;
+  if(entry==NULL) {
+    entry=(hookmodule*)hook_alloc(sizeof(hookmodule));
+    entry->fnumber=fcurrent;
+    entry->next=hook_modules;
+    hook_modules=entry;
+  } /* if */
+  strcpy(entry->name,name);
+}
+
+/* Next hook number for a module name. The counter is keyed by the
+ * module name itself, not by the file: switching "#module" alias
+ * mid-file and back resumes the first alias's count, and two files
+ * that declare the same module name (or share a base name) keep
+ * numbering instead of generating the same name twice and colliding.
+ */
+static int hook_next_number(const char *prefix)
 {
   hookcounter *entry;
   for(entry=hook_counters; entry!=NULL; entry=entry->next)
-    if(entry->fnumber==fcurrent)
+    if(strcmp(entry->prefix,prefix)==0)
       return ++entry->count;
   entry=(hookcounter*)hook_alloc(sizeof(hookcounter));
-  entry->fnumber=fcurrent;
+  strcpy(entry->prefix,prefix);
   entry->count=1;
   entry->next=hook_counters;
   hook_counters=entry;
   return 1;
 }
 
-/* Build the generated name "<file><number>_<target>" for a hook declared
- * in the current file. The file part is the base name without its final
- * extension, with every character that cannot appear in an identifier
- * simply dropped ("carro-forte.veh.pwn" -> "carroforteveh"). The result
- * must fit in sNAMEMAX; a longer name is a clear error, never a silent
- * truncation or an overflow (addsym() copies without checking).
+/* Build the generated name "<module><number>_<target>" for a hook
+ * declared in the current file. The module part is the "#module"
+ * alias in effect in this file, or by default the file base name
+ * without its final extension, with every character that cannot
+ * appear in an identifier simply dropped ("carro-forte.veh.pwn" ->
+ * "carroforteveh"). The result must fit in sNAMEMAX; a longer name is
+ * a clear error, never a silent truncation or an overflow (addsym()
+ * copies without checking).
  */
 static int hook_make_name(char *dest,const char *target)
 {
   char prefix[_MAX_PATH];
+  const char *alias=hook_module_name();
   const char *base;
   const char *ext;
   const char *ptr;
@@ -706,22 +834,26 @@ static int hook_make_name(char *dest,const char *target)
   int number;
   int needed;
 
-  base=strrchr(inpfname,'/');
-  if(base==NULL)
-    base=strrchr(inpfname,'\\');
-  base=(base!=NULL) ? base+1 : inpfname;
-  ext=strrchr(base,'.');
-  if(ext==base)
-    ext=NULL;               /* a leading dot is not an extension */
-  len=0;
-  for(ptr=base; *ptr!='\0' && ptr!=ext; ptr++)
-    if(isalnum((unsigned char)*ptr) || *ptr=='_')
-      prefix[len++]=*ptr;
-  prefix[len]='\0';
-  if(len==0)
-    strcpy(prefix,"hook");
+  if(alias!=NULL) {
+    strcpy(prefix,alias);
+  } else {
+    base=strrchr(inpfname,'/');
+    if(base==NULL)
+      base=strrchr(inpfname,'\\');
+    base=(base!=NULL) ? base+1 : inpfname;
+    ext=strrchr(base,'.');
+    if(ext==base)
+      ext=NULL;             /* a leading dot is not an extension */
+    len=0;
+    for(ptr=base; *ptr!='\0' && ptr!=ext; ptr++)
+      if(isalnum((unsigned char)*ptr) || *ptr=='_')
+        prefix[len++]=*ptr;
+    prefix[len]='\0';
+    if(len==0)
+      strcpy(prefix,"hook");
+  } /* if */
 
-  number=hook_next_number();
+  number=hook_next_number(prefix);
   needed=snprintf(dest,sNAMEMAX+1,"%s%d_%s",prefix,number,target);
   if(needed>sNAMEMAX) {
     sc_error(95,target);       /* generated hook name is too long */

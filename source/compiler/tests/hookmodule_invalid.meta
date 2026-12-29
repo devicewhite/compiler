@@ -1,0 +1,11 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookmodule_invalid.pwn(1) : error 118: "#module" requires a module name, as in "#module shortname"
+hookmodule_invalid.pwn(2) : error 118: "#module" name "9lives" is not a valid identifier
+hookmodule_invalid.pwn(3) : error 118: "#module" name "my-module" is not a valid identifier
+hookmodule_invalid.pwn(4) : error 118: "#module" name "@foo" is not a valid identifier
+hookmodule_invalid.pwn(5) : error 118: "#module" takes a single module name, but found extra text after "two"
+hookmodule_invalid.pwn(6) : error 118: "#module" name "thisnameiswaytoolongforamodulename" is too long for a module name (maximum 31 characters)
+  """
+}

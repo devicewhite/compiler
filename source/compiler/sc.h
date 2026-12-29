@@ -456,6 +456,7 @@ enum {
   tpIF,/* #if */
   tpINCLUDE,
   tpLINE,
+  tpMODULE,
   tpPRAGMA,
   tpTRYINCLUDE,
   tpUNDEF,
@@ -709,11 +710,12 @@ SC_FUNC void check_tagmismatch_multiple(int formaltags[],int numtags,int actualt
 SC_FUNC char *funcdisplayname(char *dest,char *funcname);
 /* Native function hooking ("hookfn" / "hook function"), implemented in sc1.c.
  * hook_reset() rebuilds the per-pass state (current owner of each hooked
- * name and the per-file counters); the generated-name -> target map used to
+ * name, the module counters and the "#module" aliases); the generated-name -> target map used to
  * hide generated names in diagnostics survives between passes and is only
  * released by hook_delete() at the end of the compilation. */
 SC_FUNC void hook_reset(void);
 SC_FUNC void hook_delete(void);
+SC_FUNC void hook_set_module(const char *text);
 SC_FUNC symbol *hook_resolve(const char *name,symbol *sym);
 SC_FUNC const char *hook_target_name(const char *generated);
 SC_FUNC int constexpr(cell *val,int *tag,symbol **symptr);

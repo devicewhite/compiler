@@ -1193,6 +1193,14 @@ static int command(void)
     } /* if */
     check_empty(lptr);
     break;
+  case tpMODULE:
+    /* "#module <name>": alias for the generated hook names in this
+     * file (see hook_set_module() in sc1.c). The rest of the line is
+     * parsed there, literally: a module name is not macro-expanded.
+     */
+    if (!SKIPPING)
+      hook_set_module((const char *)lptr);
+    break;
   case tpASSERT:
     if (!SKIPPING) {
       for (str=(char*)lptr; *str<=' ' && *str!='\0'; str++)

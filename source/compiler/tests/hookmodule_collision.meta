@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookmodule_collision.pwn(13) : error 096: generated hook name for "value" collides with an existing symbol
+  """
+}

@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+value=111
+
+hookmodule_fn.amx returns 0
+  """,
+  'should_fail': False
+}

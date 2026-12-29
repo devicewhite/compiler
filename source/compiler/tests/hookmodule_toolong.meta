@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookmodule_toolong.pwn(6) : error 095: generated hook name for "SomeLongFunctionName" exceeds the maximum symbol name length
+  """
+}
