@@ -1,0 +1,178 @@
+name: Release binaries
+
+# Single-file pawncc builds for Windows, Linux and Android/Termux.
+# All three link libpawnc statically (PAWNC_STATIC), emit 32-bit-cell
+# AMX (PAWN_CELL_SIZE=32) and use the official sNAMEMAX=63.  The
+# include/ folder ships next to each executable because pawncc looks
+# for default.inc beside itself.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "hook-args"
+    paths:
+      - ".github/workflows/release.yml"
+      - "tests/release/**"
+      - "source/compiler/CMakeLists.txt"
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install 32-bit toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib
+
+      # -std=gnu17: the compiler has a function named "constexpr",
+      # a keyword in C23 (the GCC 15 default).  Static glibc first so
+      # the binary runs on any x86 Linux; fall back to dynamic if the
+      # static link ever breaks.
+      - name: Build pawncc (32-bit)
+        run: |
+          build() {
+            cmake -S source/compiler -B build-linux \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_FLAGS="-m32 -std=gnu17 -DsNAMEMAX=63 -DPAWN_CELL_SIZE=32" \
+              -DCMAKE_EXE_LINKER_FLAGS="$1" \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DPAWNC_STATIC=ON \
+              -DBUILD_TESTING=OFF &&
+            cmake --build build-linux -j4 --target pawncc
+          }
+          if build "-static"; then
+            echo "static link ok"
+          else
+            echo "static link failed, falling back to dynamic"
+            rm -rf build-linux
+            build ""
+          fi
+          strip build-linux/pawncc
+          file build-linux/pawncc
+          ldd build-linux/pawncc || true
+
+      - name: Package and smoke test
+        run: |
+          mkdir -p dist/pawncc-linux/include
+          cp build-linux/pawncc dist/pawncc-linux/
+          cp include/*.inc dist/pawncc-linux/include/
+          cp tests/release/README-binaries.txt dist/pawncc-linux/README.txt
+          mkdir -p /tmp/smoke
+          cp tests/release/test.pwn /tmp/smoke/
+          cd /tmp/smoke
+          "$GITHUB_WORKSPACE/dist/pawncc-linux/pawncc" test.pwn
+          python3 "$GITHUB_WORKSPACE/tests/release/check_amx.py" test.amx
+          ls -la "$GITHUB_WORKSPACE/dist/pawncc-linux"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawncc-linux
+          path: dist/pawncc-linux
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      # Win32 + static CRT (/MT): pawncc.exe runs on a clean Windows
+      # with no DLL next to it.
+      - name: Build pawncc.exe (32-bit)
+        run: |
+          cmake -S source/compiler -B build `
+            -A Win32 -G "Visual Studio 17 2022" `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_FLAGS="/DsNAMEMAX=63 /DPAWN_CELL_SIZE=32" `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DPAWNC_STATIC=ON `
+            -DBUILD_TESTING=OFF
+          cmake --build build --config Release --target pawncc
+
+      - name: Package and smoke test
+        run: |
+          New-Item -ItemType Directory -Force dist/pawncc-windows/include | Out-Null
+          Copy-Item build/Release/pawncc.exe dist/pawncc-windows/
+          Copy-Item include/*.inc dist/pawncc-windows/include/
+          Copy-Item tests/release/README-binaries.txt dist/pawncc-windows/README.txt
+          New-Item -ItemType Directory -Force $env:TEMP/smoke | Out-Null
+          Copy-Item tests/release/test.pwn $env:TEMP/smoke/
+          Push-Location $env:TEMP/smoke
+          & "$env:GITHUB_WORKSPACE/dist/pawncc-windows/pawncc.exe" test.pwn
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$env:GITHUB_WORKSPACE/tests/release/check_amx.py" test.amx
+          Pop-Location
+          Get-ChildItem dist/pawncc-windows
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawncc-windows
+          path: dist/pawncc-windows
+
+  termux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # NDK cross-compile for Termux on ARM64.  The binary is a normal
+      # Android PIE (interpreter /system/bin/linker64, system libc),
+      # which is what Termux runs without root.  API 24 is the floor
+      # current Termux supports.
+      - name: Build pawncc (ARM64 Android)
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
+          echo "NDK: $NDK"
+          cmake -S source/compiler -B build-android \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-std=gnu17 -DsNAMEMAX=63 -DPAWN_CELL_SIZE=32" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DPAWNC_STATIC=ON \
+            -DBUILD_TESTING=OFF
+          cmake --build build-android -j4 --target pawncc
+          "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip build-android/pawncc
+          file build-android/pawncc
+          readelf -l build-android/pawncc | grep -i interp -A1
+          readelf -d build-android/pawncc | grep NEEDED
+
+      - name: Package
+        run: |
+          mkdir -p dist/pawncc-termux-arm64/include
+          cp build-android/pawncc dist/pawncc-termux-arm64/
+          chmod +x dist/pawncc-termux-arm64/pawncc
+          cp include/*.inc dist/pawncc-termux-arm64/include/
+          cp tests/release/README-binaries.txt dist/pawncc-termux-arm64/README.txt
+          ls -la dist/pawncc-termux-arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawncc-termux-arm64
+          path: dist/pawncc-termux-arm64
+
+  package:
+    needs: [linux, windows, termux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Zip all three platforms
+        run: |
+          cp dist/pawncc-linux/README.txt dist/README.txt
+          cd dist
+          zip -r ../pawncc-binaries.zip \
+            pawncc-windows pawncc-linux pawncc-termux-arm64 README.txt
+          cd ..
+          ls -la pawncc-binaries.zip
+          unzip -l pawncc-binaries.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawncc-binaries
+          path: pawncc-binaries.zip

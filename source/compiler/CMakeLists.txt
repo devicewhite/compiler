@@ -94,7 +94,12 @@ set(PAWNC_SRCS
   scvars.c
   version.h)
 set_source_files_properties(sc1.c COMPILE_FLAGS -DNO_MAIN)
-if(WIN32)
+# Release builds link libpawnc statically so pawncc ships as a single
+# file with no pawnc.dll/libpawnc.so next to it.  The default stays a
+# shared library, as upstream.
+option(PAWNC_STATIC "Build libpawnc as a static library" OFF)
+
+if(WIN32 AND NOT PAWNC_STATIC)
   set(PAWNC_SRCS ${PAWNC_SRCS} libpawnc.rc)
   set_source_files_properties(libpawnc.c COMPILE_FLAGS -DPAWNC_DLL)
   if(BORLAND)
@@ -113,10 +118,14 @@ if(UNIX)
     ${CMAKE_CURRENT_SOURCE_DIR}/../linux/binreloc.c
   )
 endif()
-add_library(pawnc SHARED ${PAWNC_SRCS})
+if(PAWNC_STATIC)
+  add_library(pawnc STATIC ${PAWNC_SRCS})
+else()
+  add_library(pawnc SHARED ${PAWNC_SRCS})
+endif()
 if(WATCOM)  #Watcom C/C++ does not support a .DEF file for the exports
   set_target_properties(pawnc PROPERTIES LINK_FLAGS "/exp=libpawnc")
-elseif(MINGW)
+elseif(MINGW AND NOT PAWNC_STATIC)
   set_target_properties(pawnc PROPERTIES LINK_FLAGS
     "-Wl,--enable-stdcall-fixup")
   set_target_properties(pawnc PROPERTIES PREFIX "")
