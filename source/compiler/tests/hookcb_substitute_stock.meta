@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+hook
+public=42
+hookcb_substitute_stock.amx returns 0
+  """,
+  'should_fail': False
+}

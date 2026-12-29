@@ -6559,6 +6559,12 @@ static void make_report(symbol *root,FILE *log,char *sourcefile)
  * the symbol. Now, if function "apple" is accessed by functions "banana" and
  * "citron", but neither function "banana" nor "citron" are used by anyone
  * else, then, by inference, function "apple" is not used either.
+ *
+ * Generated hook links and substitutes (flagHOOKGEN) are roots here:
+ * in the first pass a substitute has no referrer yet (the last link
+ * only calls it in the write pass, once the chain is complete), so
+ * reducing it would erase every stock function only it calls and
+ * leave those calls pointing at whatever function comes next.
  */
 static void reduce_referrers(symbol *root)
 {
@@ -6572,6 +6578,7 @@ static void reduce_referrers(symbol *root)
         continue;                 /* hierarchical data type */
       if (sym->ident==iFUNCTN
           && (sym->usage & uNATIVE)==0
+          && (sym->flags & flagHOOKGEN)==0
           && (sym->usage & uPUBLIC)==0 && strcmp(sym->name,uMAINFUNC)!=0 && strcmp(sym->name,uENTRYFUNC)!=0
           && !has_referrers(sym))
       {

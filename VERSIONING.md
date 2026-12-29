@@ -7,7 +7,7 @@ includes gate features on `__Pawn`/`__PawnBuild`, and feature
 detection for our syntax belongs to the syntax itself, not to a
 borrowed version number.
 
-Current Neon version: **1.1.1.5**
+Current Neon version: **1.1.2.15**
 
 ## How the numbers move
 
@@ -27,3 +27,4 @@ Current Neon version: **1.1.1.5**
 
 - **1.1.0.4** — native hooking: `hookfn` / `hook function` and `hookcb` / `hook callback` with a generated dispatcher, custom hook errors, composition with manual ALS/`#define` hooking, and the logic/rational/integer return classes. (Return classes folded in from a later stage; their runs are counted at the release-workflow commit below.)
 - **1.1.1.5** — correction: `hookcb` substitute code generation (a public defined before the hooks recursed forever).
+- **1.1.2.15** — correction: hook substitutes kept reachable in referrer reduction (a stock only called from a substitute lost its body).
