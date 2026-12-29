@@ -1,0 +1,87 @@
+name: Integration (open.mp server)
+
+# Real-server proof for native hooking: compile tests/integration/
+# hooktest.pwn with this branch's pawncc and run it on the official
+# open.mp server, no players connected. The gamemode prints HOOKTEST
+# markers and exits by itself; check_log.py fails the run if any
+# marker is missing, out of order, or must never have printed.
+#
+# Path-filtered on purpose: downloading the server on every push
+# would waste CI minutes. Run it manually after compiler changes
+# that could affect hooking.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "tests/integration/**"
+      - ".github/workflows/integration.yml"
+
+jobs:
+  hooktest-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install 32-bit toolchain and server runtime
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib libc6:i386 libstdc++6:i386 libatomic1:i386
+
+      # -std=gnu17: the compiler has a function named "constexpr",
+      # a keyword in C23 (the GCC 15 default). -m32 is required: a
+      # 64-bit pawncc emits 64-bit-cell AMX, which the server
+      # rejects as an invalid P-code file format. Default sNAMEMAX
+      # for now: with sNAMEMAX=63 the gamemode recursed into
+      # OnGameModeInit at the SetGameModeText call (run #3), which
+      # needs investigating separately.
+      - name: Build pawncc from this branch
+        run: |
+          cmake -S source/compiler -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-m32 -std=gnu17" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DBUILD_TESTING=OFF
+          cmake --build build -j4 --target pawncc
+
+      - name: Compile the test gamemode
+        run: |
+          ./build/pawncc tests/integration/hooktest.pwn \
+            -otests/integration/hooktest.amx
+          ls -l tests/integration/hooktest.amx
+
+      # Pinned official release (32 MB). Bump deliberately.
+      - name: Download open.mp server
+        run: |
+          curl -fsSL -o openmp.tar.gz \
+            https://github.com/openmultiplayer/open.mp/releases/download/v1.6.7.3218/open.mp-linux-x86.tar.gz
+          tar -xzf openmp.tar.gz
+          ls Server
+
+      - name: Configure and run the server
+        run: |
+          cp tests/integration/hooktest.amx Server/gamemodes/
+          python3 - <<'EOF'
+          import json
+          with open("Server/config.json") as handle:
+              config = json.load(handle)
+          config["name"] = "hooktest integration"
+          config["announce"] = False
+          config.setdefault("pawn", {})["main_scripts"] = ["hooktest 1"]
+          config.setdefault("rcon", {})["password"] = "hooktest-ci-only"
+          with open("Server/config.json", "w") as handle:
+              json.dump(config, handle, indent=2)
+          EOF
+          cd Server
+          # The gamemode exits the server itself after its timer;
+          # timeout is only a guard so a hang fails instead of
+          # burning the whole job budget.
+          timeout 60 ./omp-server > ../server.log 2>&1 || true
+          cd ..
+          echo "----- server log -----"
+          cat server.log
+          echo "----- end of server log -----"
+
+      - name: Check HOOKTEST markers in order
+        run: python3 tests/integration/check_log.py server.log
