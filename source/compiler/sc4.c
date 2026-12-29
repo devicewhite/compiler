@@ -740,8 +740,14 @@ SC_FUNC void ffcase(cell value,char *labelname,int newtable)
 
 /*
  *  Call specified function
+ *
+ *  When "dynargs" is true, the argument byte count on top of the stack
+ *  was computed at run time (the "__args__" forwarding in sc3.c), so a
+ *  native call cannot clean the stack up with a constant "stack"
+ *  instruction. A normal function needs no special handling: its
+ *  "retn" already removes exactly the byte count it finds on the stack.
  */
-SC_FUNC void ffcall(symbol *sym,const char *label,int numargs)
+static void ffcall2(symbol *sym,const char *label,int numargs,int dynargs)
 {
   char symname[2*sNAMEMAX+16];
 
@@ -761,9 +767,44 @@ SC_FUNC void ffcall(symbol *sym,const char *label,int numargs)
       stgwrite(symname);
     } /* if */
     stgwrite("\n"); /* write on a separate line, to mark a sequence point for the peephole optimizer */
-    stgwrite("\tstack ");
-    outval((numargs+1)*sizeof(cell), TRUE);
-    code_idx+=opcodes(2)+opargs(2);
+    code_idx+=opcodes(1)+opargs(1);
+    if(!dynargs) {
+      stgwrite("\tstack ");
+      outval((numargs+1)*sizeof(cell), TRUE);
+      code_idx+=opcodes(1)+opargs(1);
+    } else {
+      /* The byte count is only known at run time, and PRI holds the
+       * native's return value, which must survive the clean-up. The
+       * stack top is the byte count cell itself:
+       *   swap.pri   ; byte count in PRI, return value on the stack
+       *   move.alt   ; ALT = byte count
+       *   lctrl 4    ; PRI = STK (address of the byte count cell)
+       *   add        ; PRI = STK + byte count
+       *   add.c cell ; PRI = new STK, past the arguments
+       *   xchg       ; PRI = byte count, ALT = new STK
+       *   sub.alt    ; PRI = new STK - byte count
+       *   add.c -cell; PRI = old STK, where the return value sits
+       *   load.i     ; PRI = return value
+       *   xchg       ; PRI = new STK, ALT = return value
+       *   sctrl 4    ; STK = new STK
+       *   move.pri   ; PRI = return value again
+       */
+      stgwrite("\tswap.pri\n");
+      stgwrite("\tmove.alt\n");
+      stgwrite("\tlctrl 4\n");
+      stgwrite("\tadd\n");
+      stgwrite("\tadd.c ");
+      outval(sizeof(cell),TRUE);
+      stgwrite("\txchg\n");
+      stgwrite("\tsub.alt\n");
+      stgwrite("\tadd.c ");
+      outval(-(cell)sizeof(cell),TRUE);
+      stgwrite("\tload.i\n");
+      stgwrite("\txchg\n");
+      stgwrite("\tsctrl 4\n");
+      stgwrite("\tmove.pri\n");
+      code_idx+=opcodes(12)+opargs(4);
+    } /* if */
   } else {
     /* normal function */
     stgwrite("\tcall ");
@@ -783,6 +824,89 @@ SC_FUNC void ffcall(symbol *sym,const char *label,int numargs)
     stgwrite("\n");
     code_idx+=opcodes(1)+opargs(1);
   } /* if */
+}
+
+SC_FUNC void ffcall(symbol *sym,const char *label,int numargs)
+{
+  ffcall2(sym,label,numargs,FALSE);
+}
+
+SC_FUNC void ffcalldynargs(symbol *sym,const char *label,int numargs)
+{
+  ffcall2(sym,label,numargs,TRUE);
+}
+
+/*  Forward the variable arguments of the current function ("__args__")
+ *
+ *  The current function received "callerfixed" fixed arguments followed
+ *  by an unknown number of extras. In its frame, frm+2 cells holds the
+ *  incoming argument byte count and the extras sit in the slots after
+ *  the fixed arguments, each slot holding an address, exactly the
+ *  format a variadic callee expects. Copying those addresses verbatim
+ *  preserves reference semantics: a callee writing through setarg()
+ *  still writes into the original caller's cells.
+ *
+ *  Arguments are pushed right to left, so the extras go first (the
+ *  explicit arguments of the call are pushed after this block, through
+ *  the usual reordering in the staging buffer) and in reverse order.
+ *  ALT carries the slot pointer across the loop; no call happens
+ *  inside it, so the registers survive. The first extra slot is at
+ *  frm+(callerfixed+3) cells and the last one at frm+2 cells plus the
+ *  incoming byte count, which is where the loop starts.
+ */
+SC_FUNC void pushforwardargs(int callerfixed)
+{
+  int looplabel=getlabel();
+  int donelabel=getlabel();
+
+  stgwrite("\tload.s.pri ");
+  outval(2*sizeof(cell),TRUE);  /* PRI = incoming argument byte count */
+  stgwrite("\tmove.alt\n");     /* ALT = byte count */
+  stgwrite("\tlctrl 5\n");      /* PRI = FRM */
+  stgwrite("\tadd\n");          /* PRI = FRM + byte count */
+  stgwrite("\tadd.c ");
+  outval(2*sizeof(cell),TRUE);  /* PRI = address of the last extra slot */
+  stgwrite("\tmove.alt\n");     /* ALT = slot pointer */
+  code_idx+=opcodes(6)+opargs(3);
+  setlabel(looplabel);
+  stgwrite("\taddr.pri ");
+  outval((callerfixed+3)*sizeof(cell),TRUE); /* PRI = first extra slot */
+  stgwrite("\txchg\n");         /* PRI = slot pointer, ALT = first slot */
+  stgwrite("\tjsless ");
+  outval(donelabel,TRUE);       /* pointer below the first slot: done */
+  stgwrite("\txchg\n");         /* PRI = first slot, ALT = slot pointer */
+  stgwrite("\tmove.pri\n");     /* PRI = slot pointer */
+  stgwrite("\tload.i\n");       /* PRI = address stored in the slot */
+  stgwrite("\tpush.pri\n");     /* push it as the next callee extra */
+  stgwrite("\txchg\n");         /* PRI = slot pointer, ALT = pushed value */
+  stgwrite("\tadd.c ");
+  outval(-(cell)sizeof(cell),TRUE); /* PRI = previous slot */
+  stgwrite("\tmove.alt\n");     /* ALT = slot pointer again */
+  code_idx+=opcodes(10)+opargs(3);
+  jumplabel(looplabel);
+  setlabel(donelabel);
+}
+
+/*  Push the outgoing argument byte count for a "__args__" call
+ *
+ *  The total is the explicit arguments of the call plus however many
+ *  extras the current function itself received: the incoming byte
+ *  count minus its own fixed arguments.
+ */
+SC_FUNC void pushforwardargbytes(int explicitargs,int callerfixed)
+{
+  cell delta=(cell)(explicitargs-callerfixed)*sizeof(cell);
+
+  stgwrite("\tload.s.pri ");
+  outval(2*sizeof(cell),TRUE);  /* PRI = incoming argument byte count */
+  code_idx+=opcodes(1)+opargs(1);
+  if(delta!=0) {
+    stgwrite("\tadd.c ");
+    outval(delta,TRUE);         /* PRI = outgoing argument byte count */
+    code_idx+=opcodes(1)+opargs(1);
+  } /* if */
+  stgwrite("\tpush.pri\n");
+  code_idx+=opcodes(1);
 }
 
 /*  Return from function

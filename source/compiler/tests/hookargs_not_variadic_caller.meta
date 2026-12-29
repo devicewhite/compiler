@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookargs_not_variadic_caller.pwn(8) : error 117: "__args__" can only be used inside a variadic function
+  """
+}

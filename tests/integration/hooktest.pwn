@@ -14,10 +14,40 @@ native printf(const format[], {Float,_}:...);
 native SetGameModeText(const string[]);
 native SetTimer(const funcname[], interval, repeating);
 native SendRconCommand(const command[]);
+native numargs();
+native getarg(arg, index = 0);
 
 forward OnGameModeInit();
 forward OnHookCutTest();
 forward OnHookTimer();
+
+// ------------------------------------------------------------------
+// __args__: hook the variadic printf native and forward every extra
+// argument verbatim. Every printf below this point goes through the
+// hook, so all markers also prove the forwarding on a real server.
+// ------------------------------------------------------------------
+
+hookfn printf(const format[], {Float,_}:...)
+{
+    return printf(format, __args__);
+}
+
+stock HookArgsSink(base, {Float,_}:...)
+{
+    new total = base;
+    for (new i = 1; i < numargs(); i++)
+        total += getarg(i);
+    return total;
+}
+
+stock HookArgsRelay(base, {Float,_}:...)
+{
+    new sentinel = 777;
+    new result = HookArgsSink(base, __args__);
+    if (sentinel != 777)
+        return -1;
+    return result;
+}
 
 // ------------------------------------------------------------------
 // hookfn on a stock function: two links, owner changes below each.
@@ -127,6 +157,8 @@ public OnGameModeInit()
     printf("HOOKTEST stock before=%d after=%d", HookValueBefore(), HookValueAfter());
     SetGameModeText("Hook Test");
     printf("HOOKTEST cut result=%d", OnHookCutTest());
+    printf("HOOKTEST args relay=%d", HookArgsRelay(10, 20, 30));
+    printf("HOOKTEST args printf=%d %s", 42, "oi");
     SetTimer("OnHookTimer", 2000, 0);
     return 1;
 }

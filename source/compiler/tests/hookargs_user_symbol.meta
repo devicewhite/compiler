@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+value=41
+
+hookargs_user_symbol.amx returns 0
+  """,
+  'should_fail': False
+}

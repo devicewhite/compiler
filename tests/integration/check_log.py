@@ -16,6 +16,8 @@ EXPECTED = [
     "HOOKTEST native-hook text=Hook Test",
     "HOOKTEST cut-hook1",
     "HOOKTEST cut result=7",
+    "HOOKTEST args relay=60",
+    "HOOKTEST args printf=42 oi",
     "HOOKTEST timer value=111",
     "HOOKTEST done",
 ]

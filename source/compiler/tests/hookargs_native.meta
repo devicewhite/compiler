@@ -1,0 +1,17 @@
+{
+  'test_type': 'runtime',
+  'output': """
+plain
+
+hooked 42 oi
+
+forwarded 7 8 fim
+
+sentinel=55
+
+after
+
+hookargs_native.amx returns 0
+  """,
+  'should_fail': False
+}

@@ -2140,6 +2140,18 @@ static int primary(value *lval)
         } /* if */
       } /* if */
     } else {
+      if(strcmp(st,"__args__")==0) {
+        /* "__args__" only means something as the last argument of a
+         * call, where callfunction() consumes it before primary() ever
+         * sees it. Anywhere else it is a plain mistake, and it gets
+         * its own error instead of "undefined symbol". A user symbol
+         * with this name never reaches here: it was found above.
+         */
+        error(117,"can only be used as the last argument of a call to a variadic function");
+        ldconst(0,sPRI);
+        lval->ident=iEXPRESSION;
+        return FALSE;
+      } /* if */
       if (!sc_allowproccall)
         return error_suggest(17,st,NULL,estSYMBOL,esfVARCONST); /* undefined symbol */
       /* an unknown symbol, but used in a way compatible with the "procedure
@@ -2238,6 +2250,21 @@ enum {
   ARG_DONE,
 };
 
+/* Index of the "..." entry in an argument list, or -1 when the
+ * function is not variadic. The index is also the number of fixed
+ * arguments in front of the variable ones.
+ */
+static int varargs_index(arginfo *arg)
+{
+  int i;
+
+  assert(arg!=NULL);
+  for(i=0; arg[i].ident!=0; i++)
+    if(arg[i].ident==iVARARGS)
+      return i;
+  return -1;
+}
+
 /*  callfunction
  *
  *  Generates code to call a function. This routine handles default arguments
@@ -2254,6 +2281,11 @@ static int nesting=0;
   int nargs=0;      /* number of arguments */
   int heapalloc=0;
   int namedparams=FALSE;
+  int forwardargs=FALSE;  /* "__args__" forwards the caller's extras */
+  int thisargforward=FALSE; /* the argument being parsed is "__args__" */
+  int forwardargserr=FALSE; /* the "must be last" error was reported */
+  int callerfixed=-1;     /* fixed arguments of the current function */
+  int calleefixed=-1;     /* fixed arguments of the called function */
   value lval = {0};
   arginfo *arg;
   char arglist[sMAXARGS];
@@ -2316,6 +2348,7 @@ static int nesting=0;
   /* run through the arguments */
   arg=sym->dim.arglist;
   assert(arg!=NULL);
+  calleefixed=varargs_index(arg);
   stgmark(sSTARTREORDER);
   memset(arglist,ARG_UNHANDLED,sizeof arglist);
   if (matchparanthesis) {
@@ -2338,6 +2371,14 @@ static int nesting=0;
   } /* if */
   if (!close) {
     do {
+      thisargforward=FALSE;
+      if(forwardargs && !forwardargserr) {
+        /* an argument after "__args__": the forwarded extras have no
+         * fixed position, so nothing may follow them
+         */
+        error(117,"must be the last argument in the call");
+        forwardargserr=TRUE;
+      } /* if */
       if (matchtoken('.')) {
         namedparams=TRUE;
         if (needtoken(tSYMBOL))
@@ -2364,6 +2405,60 @@ static int nesting=0;
         error(45);                /* too many function arguments */
         break;
       } /* if */
+      /* "__args__" forwards every extra argument the current function
+       * received. It is contextual, like the hook keywords: a user
+       * symbol with this name wins and is passed as a plain argument.
+       * It is only recognized here, as a whole argument; anywhere else
+       * primary() reports it.
+       */
+      if(matchtoken(tSYMBOL)) {
+        tokeninfo(&lexval,&lexstr);
+        if(strcmp(lexstr,"__args__")==0
+            && findloc(lexstr)==NULL && findglb(lexstr,sSTATEVAR)==NULL
+            && !findconst(lexstr,NULL))
+          thisargforward=TRUE;
+        else
+          lexpush();              /* an ordinary argument expression */
+      } /* if */
+      if(thisargforward) {
+        int i;
+        forwardargs=TRUE;
+        callerfixed=varargs_index(curfunc->dim.arglist);
+        if(callerfixed<0)
+          error(117,"can only be used inside a variadic function");
+        if(calleefixed<0)
+          error(117,"can only be forwarded to a variadic function");
+        if(namedparams)
+          error(117,"cannot be used with named parameters");
+        if(!namedparams && calleefixed>=0 && argidx<calleefixed)
+          error(117,"must come after all fixed arguments of the called function");
+        /* the tags of the forwarded extras are only known from the
+         * current function's "..." declaration; check each of them
+         * against the callee's list, like an explicit extra would
+         * be checked (a mismatch is the usual tag warning)
+         */
+        if(callerfixed>=0 && calleefixed>=0) {
+          arginfo *callerarg=curfunc->dim.arglist;
+          for(i=0; i<callerarg[callerfixed].numtags; i++)
+            check_tagmismatch_multiple(arg[calleefixed].tags,
+                                       arg[calleefixed].numtags,
+                                       callerarg[callerfixed].tags[i],-1);
+        } /* if */
+        /* The extras are pushed before every explicit argument:
+         * this block has the highest argument position of the call,
+         * so the reordering in the staging buffer emits it first.
+         * That is also why every fixed argument of the callee must
+         * already be passed above; a default filled in below would
+         * take a higher position and be pushed before the extras.
+         */
+        stgmark((char)(sEXPRSTART+argpos));
+        arglist[argpos]=ARG_DONE;
+        pushforwardargs(callerfixed<0 ? 0 : callerfixed);
+        markexpr(sPARM,NULL,0);   /* mark the end of a sub-expression */
+        nest_stkusage+=sMAXARGS;  /* unknown count: estimate the worst */
+        if(calleefixed>=0)
+          argidx=calleefixed;     /* further arguments are extras */
+      } else {
       stgmark((char)(sEXPRSTART+argpos));/* mark beginning of new expression in stage */
       if (arglist[argpos]!=ARG_UNHANDLED)
         error(58);                /* argument already set */
@@ -2562,16 +2657,71 @@ static int nesting=0;
         markexpr(sPARM,NULL,0);   /* mark the end of a sub-expression */
         nest_stkusage++;
       } /* if */
-      assert(arglist[argpos]!=ARG_UNHANDLED);
-      nargs++;
+      } /* if */
+      assert(thisargforward || arglist[argpos]!=ARG_UNHANDLED);
+      if(!thisargforward)
+        nargs++;                  /* "__args__" is not an explicit argument */
       if (matchparanthesis) {
         close=matchtoken(')');
-        if (!close)               /* if not paranthese... */
-          if (!needtoken(','))    /* ...should be comma... */
-            break;                /* ...but abort loop if neither */
+        if(!close && !matchtoken(',')) {
+          if(!thisargforward) {
+            if(!needtoken(','))  /* ...should be comma... */
+              break;              /* ...but abort loop if neither */
+          } else {
+            /* "__args__" followed by an operator or anything else
+             * that is not "," or ")": report it in its own words and
+             * skip to the next separator, so the rest of the call
+             * still parses without a cascade of errors
+             */
+            int depth=0;
+            cell skipval;
+            char *skipstr;
+            int skiptok;
+            error(117,"must be the last argument in the call");
+            forwardargserr=TRUE;
+            close=TRUE;
+            while(freading) {
+              skiptok=lex(&skipval,&skipstr);
+              if(skiptok=='(' || skiptok=='[' || skiptok=='{')
+                depth++;
+              else if(skiptok==')' || skiptok==']' || skiptok=='}') {
+                if(depth==0)
+                  break;          /* the closing parenthesis */
+                depth--;
+              } else if(skiptok==',' && depth==0) {
+                close=FALSE;      /* more arguments follow */
+                break;
+              } else if(skiptok==tTERM || skiptok==tENDEXPR) {
+                lexpush();
+                break;
+              } /* if */
+            } /* while */
+          } /* if */
+        } /* if */
       } else {
         close=!matchtoken(',');
-        if (close) {              /* if not comma... */
+        if(close && thisargforward) {
+          int term=matchtoken(tTERM);
+          if(term==1)
+            lexpush();            /* end of statement is analyzed later */
+          else if(term==0) {
+            /* "__args__" followed by an operator in a call without
+             * parentheses: same report and recovery as above
+             */
+            cell skipval;
+            char *skipstr;
+            int skiptok;
+            error(117,"must be the last argument in the call");
+            forwardargserr=TRUE;
+            while(freading) {
+              skiptok=lex(&skipval,&skipstr);
+              if(skiptok==tTERM || skiptok==tENDEXPR) {
+                lexpush();
+                break;
+              } /* if */
+            } /* while */
+          } /* if */
+        } else if(close) {       /* if not comma... */
           if (needtoken(tTERM)==1)/* ...must be end of statement */
             lexpush();            /* push again, because end of statement is analyzed later */
         } /* if */
@@ -2681,9 +2831,19 @@ static int nesting=0;
     arglist[argidx]=ARG_DONE;
   } /* for */
   stgmark(sENDREORDER);         /* mark end of reversed evaluation */
-  pushval((cell)nargs*sizeof(cell));
-  nest_stkusage++;
-  ffcall(sym,NULL,nargs);
+  if(forwardargs) {
+    /* the byte count includes the forwarded extras, whose number is
+     * only known at run time, and a native callee cleans the stack
+     * up from that count instead of a constant
+     */
+    pushforwardargbytes(nargs,callerfixed<0 ? 0 : callerfixed);
+    nest_stkusage++;
+    ffcalldynargs(sym,NULL,nargs);
+  } else {
+    pushval((cell)nargs*sizeof(cell));
+    nest_stkusage++;
+    ffcall(sym,NULL,nargs);
+  } /* if */
   if (sc_status!=statSKIP)
     markusage(sym,uREAD);       /* do not mark as "used" when this call itself is skipped */
   if ((sym->usage & uNATIVE)!=0 &&sym->x.lib!=NULL)
@@ -2709,6 +2869,8 @@ static int nesting=0;
     if (curfunc->x.stacksize<totalsize)
       curfunc->x.stacksize=totalsize;
     nest_stkusage-=nargs+heapalloc+1; /* stack/heap space, +1 for argcount param */
+    if(forwardargs)
+      nest_stkusage-=sMAXARGS;    /* the worst-case estimate added above */
     /* if there is a syntax error in the script, the stack calculation is
      * probably incorrect; but we may not allow it to drop below zero
      */

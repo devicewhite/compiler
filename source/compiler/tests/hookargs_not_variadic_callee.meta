@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookargs_not_variadic_callee.pwn(8) : error 117: "__args__" can only be forwarded to a variadic function
+  """
+}

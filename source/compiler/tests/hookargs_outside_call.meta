@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookargs_outside_call.pwn(3) : error 117: "__args__" can only be used as the last argument of a call to a variadic function
+  """
+}

@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookargs_missing_fixed.pwn(8) : error 117: "__args__" must come after all fixed arguments of the called function
+  """
+}

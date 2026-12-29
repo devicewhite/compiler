@@ -1,0 +1,13 @@
+{
+  'test_type': 'runtime',
+  'output': """
+hook base=10
+
+final total=61 nargs=3
+
+result=61
+
+hookargs_hookcb.amx returns 0
+  """,
+  'should_fail': False
+}

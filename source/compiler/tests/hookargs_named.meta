@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookargs_named.pwn(8) : error 117: "__args__" cannot be used with named parameters
+  """
+}

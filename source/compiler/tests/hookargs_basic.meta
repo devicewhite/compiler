@@ -1,0 +1,17 @@
+{
+  'test_type': 'runtime',
+  'output': """
+zero=5 one=6 many=36
+
+explicit=106 nested=1030
+
+bump=1 x=42
+
+chained=116
+
+floatbits=1075838976 default=16
+
+hookargs_basic.amx returns 0
+  """,
+  'should_fail': False
+}
