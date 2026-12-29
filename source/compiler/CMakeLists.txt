@@ -57,7 +57,11 @@ endif()
 if(UNIX)
   add_definitions(-DLINUX -DENABLE_BINRELOC -g)
   include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../linux)
-  link_libraries(pthread)
+  # Bionic carries pthread inside libc and current NDKs ship no
+  # libpthread to link against.
+  if(NOT ANDROID)
+    link_libraries(pthread)
+  endif()
 endif()
 
 if(APPLE)
