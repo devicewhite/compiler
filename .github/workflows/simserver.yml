@@ -1,0 +1,76 @@
+name: Simulated server (fake players)
+
+# Simulated-player proof for native hooking: compile
+# tests/simserver/gamemode.pwn with this branch's pawncc and run it
+# on simserver, a fake SA-MP/open.mp host built on the reference
+# AMX VM. Three scripted players connect, spawn, chat, run
+# commands and disconnect; one is banned by name inside the first
+# hookcb link, proving the chain cut with a player. check_log.py
+# fails the run if any marker is missing, out of order, or must
+# never have printed.
+#
+# Path-filtered like the integration workflow: run it manually
+# after compiler changes that could affect hooking.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "tests/simserver/**"
+      - ".github/workflows/simserver.yml"
+
+jobs:
+  simserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install 32-bit toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib
+
+      # -m32 everywhere: a 64-bit pawncc emits 64-bit-cell AMX and
+      # the reference VM assumes a 32-bit host. sNAMEMAX=63 matches
+      # the official builds. -std=gnu17 because the compiler has a
+      # function named "constexpr", a keyword in C23.
+      - name: Build pawncc from this branch
+        run: |
+          cmake -S source/compiler -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-m32 -std=gnu17 -DsNAMEMAX=63" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DBUILD_TESTING=OFF
+          cmake --build build -j4 --target pawncc
+
+      # -DLINUX: amx.c only includes <wchar.h> (for wcslen) when
+      # LINUX is defined; it also pulls in <sclinux.h> and
+      # <dlfcn.h>, hence the include path and -ldl.
+      - name: Build the simulated server
+        run: |
+          gcc -O2 -m32 -std=gnu17 -DLINUX -DHAVE_STDINT_H \
+            -Isource/linux -Isource/amx \
+            -o simserver \
+            tests/simserver/simserver.c \
+            source/amx/amx.c \
+            source/amx/amxaux.c \
+            source/amx/amxcore.c \
+            source/amx/amxstring.c \
+            source/amx/amxfloat.c \
+            source/linux/binreloc.c \
+            -ldl -lm
+
+      - name: Compile the test gamemode
+        run: |
+          ./build/pawncc tests/simserver/gamemode.pwn \
+            -otests/simserver/gamemode.amx
+          ls -l tests/simserver/gamemode.amx
+
+      - name: Run the simulated server
+        run: |
+          timeout 30 ./simserver tests/simserver/gamemode.amx \
+            | tee simserver.log
+          echo "----- end of simserver log -----"
+
+      - name: Check SIMTEST markers in order
+        run: python3 tests/simserver/check_log.py simserver.log
