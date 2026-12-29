@@ -4,7 +4,6 @@
 hook=3
 public=1 7
 result=7
-
 hookcb_variadic.amx returns 0
   """,
   'should_fail': False

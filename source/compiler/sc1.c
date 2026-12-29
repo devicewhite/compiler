@@ -1593,6 +1593,18 @@ static int hookcb_parse_substitute(hookcbchain *chain,const char *name,
   hook_prepare_generated(generated,chain->written,&existing);
   hook_register_generated(generated,chain->written);
 
+  if(existing==NULL && sc_status!=statFIRST) {
+    /* A public definition written before the hooks was parsed under
+     * its own name in the first pass, so the substitute symbol does
+     * not exist yet. Create it now and mark it read: a stock
+     * function without uREAD is skipped in the write pass, which
+     * would leave the substitute pointing at the next function
+     * defined instead of at its own body.
+     */
+    existing=fetchfunc(generated,tag);
+    if(existing!=NULL)
+      existing->flags|=flagHOOKGEN;
+  } /* if */
   if(existing!=NULL && (existing->flags & flagHOOKGEN)!=0)
     existing->usage|=uREAD; /* reached from the last link */
   for(i=0; i<chain->aliascount; i++)

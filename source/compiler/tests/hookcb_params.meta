@@ -3,7 +3,6 @@
   'output': """
 public=7 start-hook 2
 result=12 start-hook 12
-
 hookcb_params.amx returns 0
   """,
   'should_fail': False

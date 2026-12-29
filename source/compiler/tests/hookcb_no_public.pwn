@@ -4,17 +4,17 @@ forward OnTest(playerid);
 
 hookcb OnTest(playerid)
 {
-    printf("hook1=%d\n", playerid);
+    printf("hook1=%d", playerid);
     return OnTest(playerid + 1);
 }
 
 hookcb OnTest(playerid)
 {
-    printf("hook2=%d\n", playerid);
+    printf("hook2=%d", playerid);
     return playerid;
 }
 
 main()
 {
-    printf("result=%d\n", OnTest(10));
+    printf("result=%d", OnTest(10));
 }

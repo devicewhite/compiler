@@ -5,7 +5,6 @@ hook1=10
 wrapper=11
 public=11
 result=11
-
 hookcb_als_after.amx returns 0
   """,
   'should_fail': False

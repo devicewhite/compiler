@@ -5,25 +5,25 @@ forward ALS_OnTest(playerid);
 
 public OnTest(playerid)
 {
-    printf("wrapper=%d\n", playerid);
+    printf("wrapper=%d", playerid);
     return ALS_OnTest(playerid);
 }
 #define OnTest ALS_OnTest
 
 hookcb OnTest(playerid)
 {
-    printf("hook1=%d\n", playerid);
+    printf("hook1=%d", playerid);
     return OnTest(playerid + 1);
 }
 
 public OnTest(playerid)
 {
-    printf("public=%d\n", playerid);
+    printf("public=%d", playerid);
     return playerid;
 }
 #undef OnTest
 
 main()
 {
-    printf("result=%d\n", OnTest(10));
+    printf("result=%d", OnTest(10));
 }

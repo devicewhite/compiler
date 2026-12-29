@@ -12,7 +12,7 @@ hookcb OnTest(playerid, message[], &score)
 
 public OnTest(playerid, message[], &score)
 {
-    printf("public=%d %s %d\n", playerid, message, score);
+    printf("public=%d %s %d", playerid, message, score);
     score += 10;
     return score;
 }
@@ -21,5 +21,5 @@ main()
 {
     new message[32] = "start";
     new score = 1;
-    printf("result=%d %s %d\n", OnTest(7, message, score), message, score);
+    printf("result=%d %s %d", OnTest(7, message, score), message, score);
 }

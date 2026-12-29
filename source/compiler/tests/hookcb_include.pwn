@@ -7,11 +7,11 @@ forward OnTest(playerid);
 
 public OnTest(playerid)
 {
-    printf("public=%d\n", playerid);
+    printf("public=%d", playerid);
     return playerid;
 }
 
 main()
 {
-    printf("result=%d\n", OnTest(10));
+    printf("result=%d", OnTest(10));
 }

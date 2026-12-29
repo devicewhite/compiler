@@ -3,7 +3,6 @@
   'output': """
 hook1=10
 result=5
-
 hookcb_cut.amx returns 0
   """,
   'should_fail': False
