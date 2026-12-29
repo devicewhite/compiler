@@ -7,7 +7,7 @@ includes gate features on `__Pawn`/`__PawnBuild`, and feature
 detection for our syntax belongs to the syntax itself, not to a
 borrowed version number.
 
-Current Neon version: **1.3.6.35**
+Current Neon version: **1.4.6.35**
 
 ## How the numbers move
 
@@ -33,3 +33,38 @@ Current Neon version: **1.3.6.35**
 - **1.2.5.31** — correction: Android/Termux build no longer links `libpthread` (bionic carries it in libc).
 - **1.2.6.34** — correction: statically linked Linux pawncc finds `include/` next to itself (BinReloc fallback through `/proc/self/exe`).
 - **1.3.6.35** — `#module` directive to alias generated hook names.
+- **1.4.6.35** — the Neon version constants themselves (`__neon_major__` and friends), exposed to scripts as builtin constants. Build 35 is the Actions run count of the snapshot this version was counted from (23 Tests, 8 Integration, 1 Simulated server, 3 Release binaries); the runs its own push created do not rewrite it.
+
+## Commit to version attribution
+
+| Commit | Neon version |
+|---|---|
+| Native hooking (hookfn and hookcb) | 1.1.0.4 |
+| Fix hookcb substitute codegen | 1.1.1.5 |
+| Open.mp server integration test (infra) | 1.1.1.13 |
+| Keep hook substitutes reachable | 1.1.2.15 |
+| `__args__` variadic forwarding | 1.2.2.19 |
+| Simulated server runner (infra) | 1.2.2.21 |
+| printf signature check + `sc_error()` | 1.2.4.23 |
+| GunGame hook demo (infra) | 1.2.4.25 |
+| Release workflow (packaging) | 1.2.4.29 |
+| Do not link pthread on Android | 1.2.5.31 |
+| Find include/ next to static pawncc | 1.2.6.34 |
+| `#module` directive | 1.3.6.35 |
+| Neon version constants | 1.4.6.35 |
+| CI-only fixes after 1.4.6.35 | 1.4.6.35 (unchanged) |
+
+Build is the cumulative GitHub Actions run count of this fork at
+each point of the real timeline, taken from the numbered workflow
+runs (Tests, Integration, Simulated server, Release binaries).
+Two folded pieces make the attribution approximate in exactly two
+places, both noted in their commit messages: the return classes
+were folded into 1.1.0.4 from a later stage, so their runs (and
+the short-lived 3.11.11 bump run) are counted at the
+release-workflow commit; and the hooktest entry-point commit was
+folded into the integration-test commit, so its runs are counted
+by the `__args__` commit. Everywhere else the build is the exact
+run count through that stage. The constants are registered in
+`sc1.c` next to `__Pawn`/`__PawnBuild`, with values in
+`source/compiler/CMakeLists.txt` (`NEON_VERSION_*`) flowing
+through `version.h`.

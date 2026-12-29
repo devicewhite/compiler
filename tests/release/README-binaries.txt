@@ -1,4 +1,4 @@
-Pawn compiler 3.11.11 - hookfn / hookcb / __args__
+Pawn compiler 3.10.11 - hookfn / hookcb / __args__ (Neon 1.4.6.35)
 ==================================================
 
 Each folder is a self-contained pawncc for one platform:
@@ -14,8 +14,10 @@ compiler library is linked in statically.
 
 All three emit 32-bit-cell .amx files (sNAMEMAX=63, like the
 official open.mp build), so the output runs on SA-MP / open.mp
-servers as usual.  Only the compiler version moved to 3.11; the
-AMX file format is unchanged.
+servers as usual.  The Pawn version stays at the official 3.10.11
+and the AMX file format is unchanged; this fork carries the Neon
+version separately, exposed to scripts as __neon_major__/__neon_minor__/
+__neon_patch__/__neon_build__ (see VERSIONING.md in the repository).
 
 Usage:
   pawncc gamemode.pwn

@@ -3315,6 +3315,14 @@ static void setconstants(void)
 
   add_builtin_constant("__Pawn",VERSION_INT,sGLOBAL,0);
   add_builtin_constant("__PawnBuild",VERSION_BUILD,sGLOBAL,0);
+  /* The Neon version of this fork, separate from the Pawn version above:
+   * scripts detect Neon additions through these constants (or through
+   * "defined" on the syntax itself), never by moving __Pawn.  The
+   * counting and increment rules live in VERSIONING.md. */
+  add_builtin_constant("__neon_major__",NEON_VERSION_MAJOR,sGLOBAL,0);
+  add_builtin_constant("__neon_minor__",NEON_VERSION_MINOR,sGLOBAL,0);
+  add_builtin_constant("__neon_patch__",NEON_VERSION_PATCH,sGLOBAL,0);
+  add_builtin_constant("__neon_build__",NEON_VERSION_BUILD,sGLOBAL,0);
   line_sym=add_builtin_constant("__line",0,sGLOBAL,0);
   add_builtin_constant("__compat",pc_compat,sGLOBAL,0);
 
