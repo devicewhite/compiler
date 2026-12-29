@@ -135,6 +135,8 @@ int pc_error(int number,char *message,char *filename,int firstline,int lastline,
     char *pre;
 
     pre=prefix[number/100];
+    if (number>=112 && number<200)
+      pre=prefix[0];        /* hooking errors: ordinary, not fatal */
     if (number>=200 && pc_geterrorwarnings()){
       pre=prefix[0];
     }

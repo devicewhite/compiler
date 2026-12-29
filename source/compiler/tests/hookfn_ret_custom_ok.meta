@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+value=2
+
+hookfn_ret_custom_ok.amx returns 0
+  """,
+  'should_fail': False
+}

@@ -1,0 +1,12 @@
+{
+  'test_type': 'runtime',
+  'output': """
+wrapper=10
+hook1=10
+public=11
+result=11
+
+hookcb_als_before.amx returns 0
+  """,
+  'should_fail': False
+}

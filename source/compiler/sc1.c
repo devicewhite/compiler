@@ -88,6 +88,9 @@ static void usage(void);
 static void setconstants(void);
 static void setstringconstants(void);
 static void parse(void);
+static void parse_hookfn(void);
+static void parse_hookcb(void);
+static void hookcb_finish(void);
 static void dumplits(void);
 static void dumpzero(int count);
 static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst);
@@ -231,6 +234,1459 @@ static char reportname[_MAX_PATH];/* report file name */
   static HWND hwndFinish = 0;
 #endif
 
+/* ------------------------------------------------------------------ */
+/* Native hooking: "hookfn"/"hook function" and "hookcb"/"hook       */
+/* callback"                                                          */
+/*                                                                    */
+/* A hook declaration such as                                         */
+/*                                                                    */
+/*   hookfn print(const source[])                                     */
+/*   {                                                                */
+/*     return print(source);                                          */
+/*   }                                                                */
+/*                                                                    */
+/* defines a stock function with a generated name                     */
+/* ("<file><number>_<target>", for example "debug1_print" for the     */
+/* first hook declared in debug.pwn). No text is injected into the    */
+/* source: the generated function is parsed from the user's own       */
+/* declaration, so error and warning lines are the user's lines, and  */
+/* the generated name is hidden in diagnostics (see                   */
+/* funcdisplayname()).                                                */
+/*                                                                    */
+/* The compiler keeps, for every hooked name, its current "owner":    */
+/* the function that a call to that name resolves to at the current   */
+/* point in the text. Before the first hook the owner is the          */
+/* original function; after a hook declaration the owner is that      */
+/* hook, until the next hook of the same name takes over. Inside a    */
+/* hook body the owner is still the previous link (or the original),  */
+/* which is how the chain is built: each link decides whether to      */
+/* call the previous one. The state is global across #include         */
+/* boundaries, so a file that includes a hooking file inherits the    */
+/* owner as it stood at the end of that file. A manual ALS rename     */
+/* ("#define print als_print") in effect at the hook makes the ALS    */
+/* function the previous link, and an ALS rename made after a hook    */
+/* chains onto it the same way, so the two styles compose.            */
+/*                                                                    */
+/* The compiler parses the source twice (statFIRST, then statWRITE),  */
+/* so the owner table and the per-file counters are rebuilt from      */
+/* scratch in every pass (hook_reset(), called from resetglobals()).  */
+/* The generated-name -> target map only exists to hide generated     */
+/* names in diagnostics; it survives between passes because symbols   */
+/* do, and is released by hook_delete() when compilation ends.        */
+/*                                                                    */
+/* Callback hooking ("hookcb OnGameModeInit() { ... }") runs the      */
+/* chain the other way around. The callback must have a "forward"     */
+/* declaration before the first hook. Every link is a stock function  */
+/* with a generated name, exactly like a hookfn link, so no link      */
+/* enters the AMX public table. The user's final "public" definition  */
+/* is parsed as a stock substitute ("Substitute_<target>"), and the  */
+/* only public function with the callback's real name is the          */
+/* dispatcher: the forward symbol itself, whose address is set to     */
+/* the first link once parsing finishes (hookcb_finish()). Aliasing   */
+/* the dispatcher to the first link forwards every parameter and the  */
+/* return value exactly, including variadic callbacks, without        */
+/* generating a forwarding body. Inside a link body the callback     */
+/* name resolves to the NEXT link, or to the substitute from the      */
+/* last link; not calling it cuts the chain there. Calling it from    */
+/* the last link when there is no next link and no public definition  */
+/* is error 114. Outside link bodies the name resolves to the         */
+/* dispatcher, so an ordinary call runs the whole chain.              */
+/*                                                                    */
+/* A link body cannot know its next link until the whole chain has    */
+/* been seen, so callback chains are registered in the first pass     */
+/* and survive into the write pass, where each body is parsed with    */
+/* the owner already pointing at the correct next link. A manual ALS  */
+/* rename composes the same way as for hookfn: the effective name at  */
+/* the first hook becomes the dispatcher, later renames are aliases   */
+/* of the same chain, and the public definition the rename points at  */
+/* becomes the substitute.                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct s_hookowner {
+  char target[sNAMEMAX+1];  /* name written by the user */
+  char owner[sNAMEMAX+1];   /* function the name currently resolves to */
+  struct s_hookowner *next;
+} hookowner;
+
+typedef struct s_hookcounter {
+  short fnumber;            /* file identity (fcurrent), not the file name */
+  int count;                /* hooks declared in that file so far */
+  struct s_hookcounter *next;
+} hookcounter;
+
+typedef struct s_hookgenerated {
+  char generated[sNAMEMAX+1];
+  char target[sNAMEMAX+1];
+  struct s_hookgenerated *next;
+} hookgenerated;
+
+/* One callback hook chain, in declaration order. Registered during
+ * the first pass and kept for the write pass (see the block comment
+ * above); "seen_links" and "substitute_seen" are the per-pass
+ * counters that walk the registered chain again while writing.
+ * "aliases" holds every name the callback is known by: the written
+ * target plus every effective name a "#define" rename gave it at a
+ * hook declaration, so a call or a public definition under any of
+ * those names finds this chain.
+ */
+typedef struct s_hookcbchain {
+  char written[sNAMEMAX+1];     /* target as first written by the user */
+  char dispatcher[sNAMEMAX+1];  /* public name: effective name at hook 1 */
+  char substitute[sNAMEMAX+1];  /* generated stock name of the public */
+  char (*links)[sNAMEMAX+1];    /* generated link names, in order */
+  int linkcount;
+  int linkcap;
+  char (*aliases)[sNAMEMAX+1];
+  int aliascount;
+  int aliascap;
+  char (*renames)[sNAMEMAX+1];  /* effective names seen at hooks */
+  int renamecount;
+  int renamecap;
+  int has_substitute;           /* a public definition was seen */
+  char substitute_name[sNAMEMAX+1]; /* name it was written under */
+  int pending_error;            /* first-pass error to report when writing */
+  char pending_detail[128];     /* its detail text, when it has one */
+  int valid;                    /* no eligibility error on this chain */
+  int seen_links;               /* links re-parsed in the current pass */
+  int substitute_seen;          /* substitute re-parsed in this pass */
+  char first_file[_MAX_PATH];   /* first hook, for diagnostics */
+  int first_line;
+  struct s_hookcbchain *next;
+} hookcbchain;
+
+static hookowner *hook_owners=NULL;
+static hookcounter *hook_counters=NULL;
+static hookgenerated *hook_generated=NULL;
+static hookcbchain *hookcb_chains=NULL;
+static int hookcb_pass_started=FALSE;
+
+static hookcbchain *hookcb_find_alias(const char *name);
+static void hookcb_clear_missing(hookcbchain *chain);
+
+static void *hook_alloc(size_t size)
+{
+  void *ptr=malloc(size);
+  if(ptr==NULL)
+    error(103);             /* insufficient memory */
+  return ptr;
+}
+
+/* Reset the per-pass hook state. Called from resetglobals(), which runs
+ * before every pass, so both passes rebuild exactly the same owners and
+ * the same generated names. Callback chains are not cleared here: they
+ * are registered in the first pass and must survive into the write
+ * pass. hookcb_pass_begin() decides, at the first callback event of a
+ * pass, whether the registry is rebuilt (first pass, including a
+ * reparse) or merely rewound (write pass).
+ */
+SC_FUNC void hook_reset(void)
+{
+  while(hook_owners!=NULL) {
+    hookowner *next=hook_owners->next;
+    free(hook_owners);
+    hook_owners=next;
+  } /* while */
+  while(hook_counters!=NULL) {
+    hookcounter *next=hook_counters->next;
+    free(hook_counters);
+    hook_counters=next;
+  } /* while */
+  hookcb_pass_started=FALSE;
+}
+
+static void hookcb_clear_chains(void)
+{
+  while(hookcb_chains!=NULL) {
+    hookcbchain *next=hookcb_chains->next;
+    free(hookcb_chains->links);
+    free(hookcb_chains->aliases);
+    free(hookcb_chains->renames);
+    free(hookcb_chains);
+    hookcb_chains=next;
+  } /* while */
+}
+
+/* Release all hook state, including the generated-name map and the
+ * callback chains. Called once at the end of pc_compile().
+ */
+SC_FUNC void hook_delete(void)
+{
+  hook_reset();
+  hookcb_clear_chains();
+  while(hook_generated!=NULL) {
+    hookgenerated *next=hook_generated->next;
+    free(hook_generated);
+    hook_generated=next;
+  } /* while */
+}
+
+static hookowner *hook_find_owner(const char *target)
+{
+  hookowner *entry;
+  for(entry=hook_owners; entry!=NULL; entry=entry->next)
+    if(strcmp(entry->target,target)==0)
+      return entry;
+  return NULL;
+}
+
+static void hook_set_owner(const char *target,const char *owner)
+{
+  hookowner *entry=hook_find_owner(target);
+  if(entry==NULL) {
+    entry=(hookowner*)hook_alloc(sizeof(hookowner));
+    strcpy(entry->target,target);
+    entry->next=hook_owners;
+    hook_owners=entry;
+  } /* if */
+  strcpy(entry->owner,owner);
+}
+
+/* Resolve a user-written function name to the symbol a call should go to
+ * at this point in the text. Returns "sym" unchanged when the name is not
+ * hooked (yet) or when the current owner is the original function itself.
+ * "sym" may be NULL when the original was never declared; a hook can
+ * still be the owner in that case.
+ *
+ * Inside a callback link body the owner is the next link, the
+ * substitute, or the empty string when there is neither: calling the
+ * callback name there is error 114 on the call's own line, and the
+ * call is resolved to the dispatcher so checking can continue without
+ * cascading errors. The owner symbol may also not exist yet in the
+ * first pass (a later link, or the substitute below); the dispatcher
+ * symbol stands in for it, since every link shares its signature.
+ */
+SC_FUNC symbol *hook_resolve(const char *name,symbol *sym)
+{
+  hookowner *entry=hook_find_owner(name);
+  hookcbchain *chain=hookcb_find_alias(name);
+  symbol *owner;
+  if(chain!=NULL)
+    hookcb_clear_missing(chain);
+  if(entry==NULL || strcmp(entry->owner,name)==0)
+    return sym;
+  if(entry->owner[0]=='\0') {
+    if(chain!=NULL && chain->valid)
+      error(114,chain->written);  /* no next link or public definition */
+    if(sym!=NULL)
+      return sym;
+    return (chain!=NULL) ? findglb(chain->dispatcher,sGLOBAL) : sym;
+  } /* if */
+  owner=findglb(entry->owner,sGLOBAL);
+  if(owner!=NULL)
+    return owner;
+  if(sym!=NULL)
+    return sym;
+  return (chain!=NULL) ? findglb(chain->dispatcher,sGLOBAL) : sym;
+}
+
+/* The user-written target behind a generated hook name, or NULL when the
+ * name was not generated by the hooking system. Used to hide generated
+ * names in diagnostics.
+ */
+SC_FUNC const char *hook_target_name(const char *generated)
+{
+  hookgenerated *entry;
+  for(entry=hook_generated; entry!=NULL; entry=entry->next)
+    if(strcmp(entry->generated,generated)==0)
+      return entry->target;
+  return NULL;
+}
+
+static void hook_register_generated(const char *generated,const char *target)
+{
+  hookgenerated *entry;
+  if(hook_target_name(generated)!=NULL)
+    return;                 /* already registered in an earlier pass */
+  entry=(hookgenerated*)hook_alloc(sizeof(hookgenerated));
+  strcpy(entry->generated,generated);
+  strcpy(entry->target,target);
+  entry->next=hook_generated;
+  hook_generated=entry;
+}
+
+/* First callback event of a pass: rebuild the chain registry in a
+ * first pass (including a reparse, where the same declarations are
+ * seen again and must not be registered twice), or rewind the
+ * per-pass counters in the write pass so the registered chain is
+ * walked again in the same order.
+ */
+static void hookcb_pass_begin(void)
+{
+  hookcbchain *chain;
+  if(hookcb_pass_started)
+    return;
+  hookcb_pass_started=TRUE;
+  if(sc_status==statFIRST) {
+    hookcb_clear_chains();
+  } else {
+    for(chain=hookcb_chains; chain!=NULL; chain=chain->next) {
+      chain->seen_links=0;
+      chain->substitute_seen=FALSE;
+    } /* for */
+  } /* if */
+}
+
+static void hookcb_add_name(char (**names)[sNAMEMAX+1],int *count,int *cap,
+                            const char *name)
+{
+  int i;
+  for(i=0; i<*count; i++)
+    if(strcmp((*names)[i],name)==0)
+      return;               /* already registered */
+  if(*count>=*cap) {
+    int newcap=(*cap>0) ? *cap*2 : 4;
+    char (*grown)[sNAMEMAX+1]=(char(*)[sNAMEMAX+1])
+      realloc(*names,(size_t)newcap*sizeof((*names)[0]));
+    if(grown==NULL)
+      error(103);           /* insufficient memory */
+    *names=grown;
+    *cap=newcap;
+  } /* if */
+  strcpy((*names)[*count],name);
+  (*count)++;
+}
+
+static hookcbchain *hookcb_find_alias(const char *name)
+{
+  hookcbchain *chain;
+  int i;
+  for(chain=hookcb_chains; chain!=NULL; chain=chain->next)
+    for(i=0; i<chain->aliascount; i++)
+      if(strcmp(chain->aliases[i],name)==0)
+        return chain;
+  return NULL;
+}
+
+/* Point every name this callback is known by at "owner". A call in a
+ * link body reaches the parser under whichever alias the "#define"
+ * state at that point produces, so all of them must resolve alike.
+ */
+static void hookcb_set_owners(hookcbchain *chain,const char *owner)
+{
+  int i;
+  for(i=0; i<chain->aliascount; i++)
+    hook_set_owner(chain->aliases[i],owner);
+}
+
+/* Outside link bodies the callback name is the dispatcher, so an
+ * ordinary call runs the whole chain from the first link. The
+ * written name is the exception when a rename moved the callback:
+ * after the rename is "#undef"ed, that name is the ALS wrapper
+ * again and must call the wrapper, not skip straight to the chain.
+ * Inside a link body every alias resolves to the next link instead
+ * (hookcb_set_owners()).
+ */
+static void hookcb_restore_owners(hookcbchain *chain)
+{
+  int i;
+  int written_is_effective=FALSE;
+  for(i=0; i<chain->renamecount; i++) {
+    hook_set_owner(chain->renames[i],chain->dispatcher);
+    if(strcmp(chain->renames[i],chain->written)==0)
+      written_is_effective=TRUE;
+  } /* for */
+  if(!written_is_effective)
+    hook_set_owner(chain->written,chain->written);
+}
+
+/* The dispatcher is only a forward until hookcb_finish() aliases it
+ * to the first link, so between passes it looks like a prototyped
+ * but unimplemented function and gets marked uMISSING. A call to it
+ * is a call into the chain, not a missing function, so the mark is
+ * cleared whenever the chain is touched in the write pass.
+ */
+static void hookcb_clear_missing(hookcbchain *chain)
+{
+  symbol *dispatcher=findglb(chain->dispatcher,sGLOBAL);
+  if(dispatcher!=NULL)
+    dispatcher->usage&=~uMISSING;
+}
+
+/* Is "name" a plain identifier that can be a function name? A manual
+ * ALS rename ("#define print als_print") substitutes exactly one such
+ * identifier; anything else (parameters, an expression, a call) is a
+ * macro the hook system cannot treat as the current owner of a name.
+ */
+static int hook_is_identifier(const char *name)
+{
+  const char *ptr=name;
+  if(!isalpha((unsigned char)*ptr) && *ptr!='_' && *ptr!=PUBLIC_CHAR)
+    return FALSE;
+  for(ptr++; *ptr!='\0'; ptr++)
+    if(!isalnum((unsigned char)*ptr) && *ptr!='_' && *ptr!=PUBLIC_CHAR)
+      return FALSE;
+  return (int)strlen(name)<=sNAMEMAX;
+}
+
+/* Resolve the name a hook target currently points at through active
+ * "#define" renames, so a manual ALS chain becomes the previous link
+ * of the hook chain: with "#define print als_print" in effect, the
+ * owner of "print" is "als_print" and the first hook link calls it
+ * directly. Renames are followed through chains ("print" -> "a_print"
+ * -> "b_print"), because ordinary calls collapse the same way in the
+ * preprocessor. The target name itself reaches the parser unsubstituted
+ * (see is_hook_target() in sc2.c), which is what makes this lookup
+ * possible at all.
+ *
+ * A define that is not a simple rename (a pattern with parameters, a
+ * substitution that is an expression or a call, or a rename cycle) is
+ * a clear custom error on the hook's line, naming the target as the
+ * user wrote it; silently hooking whatever the macro expands to would
+ * break the chain without a word. Returns FALSE in that case, with
+ * "effective" left equal to the target.
+ */
+static int hook_resolve_define(const char *target,char *effective,
+                               int hookline)
+{
+  char visited[32][sNAMEMAX+1];
+  int count=0;
+  strcpy(effective,target);
+#if !defined NO_DEFINE
+  for(;;) {
+    stringpair *def=find_subst(effective,(int)strlen(effective));
+    int i;
+    if(def==NULL)
+      return TRUE;          /* no rename in effect: owner is the name */
+    if(strcmp(def->first,effective)!=0
+       || !hook_is_identifier(def->second))
+      break;                /* not a simple rename */
+    for(i=0; i<count; i++)
+      if(strcmp(visited[i],def->second)==0)
+        break;
+    if(i<count || strcmp(def->second,target)==0
+       || count>=(int)(sizeof visited/sizeof visited[0]))
+      break;                /* rename cycle or absurdly long chain */
+    strcpy(visited[count++],effective);
+    strcpy(effective,def->second);
+  } /* for */
+  errorset(sSETPOS,hookline);
+  error(112,target,target); /* define is not a simple rename */
+  errorset(sSETPOS,-1);
+  strcpy(effective,target);
+  return FALSE;
+#else
+  (void)hookline;
+  return TRUE;
+#endif
+}
+
+/* Next hook number for the current file. The counter is keyed by the
+ * file identity (fcurrent), so it survives returning from an #include
+ * and resets when another file starts hooking. Including the same file
+ * again is a new file identity and therefore a fresh counter.
+ */
+static int hook_next_number(void)
+{
+  hookcounter *entry;
+  for(entry=hook_counters; entry!=NULL; entry=entry->next)
+    if(entry->fnumber==fcurrent)
+      return ++entry->count;
+  entry=(hookcounter*)hook_alloc(sizeof(hookcounter));
+  entry->fnumber=fcurrent;
+  entry->count=1;
+  entry->next=hook_counters;
+  hook_counters=entry;
+  return 1;
+}
+
+/* Build the generated name "<file><number>_<target>" for a hook declared
+ * in the current file. The file part is the base name without its final
+ * extension, with every character that cannot appear in an identifier
+ * simply dropped ("carro-forte.veh.pwn" -> "carroforteveh"). The result
+ * must fit in sNAMEMAX; a longer name is a clear error, never a silent
+ * truncation or an overflow (addsym() copies without checking).
+ */
+static int hook_make_name(char *dest,const char *target)
+{
+  char prefix[_MAX_PATH];
+  const char *base;
+  const char *ext;
+  const char *ptr;
+  int len;
+  int number;
+  int needed;
+
+  base=strrchr(inpfname,'/');
+  if(base==NULL)
+    base=strrchr(inpfname,'\\');
+  base=(base!=NULL) ? base+1 : inpfname;
+  ext=strrchr(base,'.');
+  if(ext==base)
+    ext=NULL;               /* a leading dot is not an extension */
+  len=0;
+  for(ptr=base; *ptr!='\0' && ptr!=ext; ptr++)
+    if(isalnum((unsigned char)*ptr) || *ptr=='_')
+      prefix[len++]=*ptr;
+  prefix[len]='\0';
+  if(len==0)
+    strcpy(prefix,"hook");
+
+  number=hook_next_number();
+  needed=snprintf(dest,sNAMEMAX+1,"%s%d_%s",prefix,number,target);
+  if(needed>sNAMEMAX) {
+    error(95,target);       /* generated hook name is too long */
+    return FALSE;
+  } /* if */
+  return TRUE;
+}
+
+/* Number of declared parameters in a function symbol. The argument
+ * list is terminated by an entry whose ident is zero; a variadic
+ * "..." parameter is one such entry (iVARARGS).
+ */
+static int hook_arg_count(symbol *sym)
+{
+  int count=0;
+  if(sym==NULL || sym->dim.arglist==NULL)
+    return 0;
+  while(sym->dim.arglist[count].ident!=0)
+    count++;
+  return count;
+}
+
+/* Parameter tags are a set: "{Float,_}:x" and "{_,Float}:x" accept
+ * exactly the same arguments, so compare membership rather than the
+ * order in which the user happened to write the tags.
+ */
+static int hook_tags_match(arginfo *a,arginfo *b)
+{
+  int i,j;
+  if(a->numtags!=b->numtags)
+    return FALSE;
+  for(i=0; i<a->numtags; i++) {
+    for(j=0; j<b->numtags && b->tags[j]!=a->tags[i]; j++)
+      /* nothing */;
+    if(j>=b->numtags)
+      return FALSE;
+  } /* for */
+  return TRUE;
+}
+
+/* Position of the parameter called "name" in a function, or -1. Used
+ * to compare "sizeof"/"tagof" defaults without requiring the hook to
+ * reuse the target's parameter names.
+ */
+static int hook_default_index(symbol *sym,const char *name)
+{
+  int i,count=hook_arg_count(sym);
+  for(i=0; i<count; i++)
+    if(strcmp(sym->dim.arglist[i].name,name)==0)
+      return i;
+  return -1;
+}
+
+/* Default values are part of the signature: after the hook takes
+ * over the name, a call that omits an argument must behave exactly
+ * as it did before. Compare the value itself, not the expression
+ * that produced it, and resolve "sizeof"/"tagof" defaults to the
+ * parameter position they refer to in each declaration.
+ */
+static int hook_defaults_match(symbol *target,arginfo *a,
+                               symbol *hook,arginfo *b)
+{
+  if((a->hasdefault==0)!=(b->hasdefault==0))
+    return FALSE;
+  if(a->hasdefault==0)
+    return TRUE;
+  if(a->defvalue_tag!=b->defvalue_tag)
+    return FALSE;
+  if(a->ident==iREFARRAY) {
+    if(a->defvalue.array.size!=b->defvalue.array.size
+       || a->defvalue.array.arraysize!=b->defvalue.array.arraysize)
+      return FALSE;
+    if(a->defvalue.array.size>0
+       && (a->defvalue.array.data==NULL || b->defvalue.array.data==NULL
+           || memcmp(a->defvalue.array.data,b->defvalue.array.data,
+                     a->defvalue.array.size*sizeof(cell))!=0))
+      return FALSE;
+    return TRUE;
+  } /* if */
+  if((a->hasdefault & (uSIZEOF|uTAGOF|uTAGOF_TAG))
+     !=(b->hasdefault & (uSIZEOF|uTAGOF|uTAGOF_TAG)))
+    return FALSE;
+  if((a->hasdefault & (uSIZEOF|uTAGOF))!=0) {
+    if(a->defvalue.size.symname==NULL || b->defvalue.size.symname==NULL)
+      return FALSE;
+    return hook_default_index(target,a->defvalue.size.symname)
+             ==hook_default_index(hook,b->defvalue.size.symname)
+           && a->defvalue.size.level==b->defvalue.size.level;
+  } /* if */
+  return a->defvalue.val==b->defvalue.val;
+}
+
+/* One parameter of the hook against the corresponding parameter of
+ * the target. The parameter name is deliberately ignored: only the
+ * kind (value, reference, array or variadic), constness, tags,
+ * array dimensions and default value must agree. This mirrors
+ * argcompare(), which cannot be reused here because it also
+ * compares names and is lenient about extra arguments.
+ */
+static int hook_arg_match(symbol *target,arginfo *a,
+                          symbol *hook,arginfo *b)
+{
+  int level;
+  if(a->ident!=b->ident)
+    return FALSE;
+  if((a->usage & uCONST)!=(b->usage & uCONST))
+    return FALSE;
+  if(!hook_tags_match(a,b))
+    return FALSE;
+  if(a->numdim!=b->numdim)
+    return FALSE;
+  for(level=0; level<a->numdim; level++)
+    if(a->dim[level]!=b->dim[level] || a->idxtag[level]!=b->idxtag[level])
+      return FALSE;
+  return hook_defaults_match(target,a,hook,b);
+}
+
+/* Array-returning functions carry their dimensions in a chain of
+ * child symbols. A hook cannot declare an array return, so hooking
+ * such a target is a return-type mismatch; compare the chains so
+ * the check stays correct if that ever changes.
+ */
+static int hook_return_array_match(symbol *a,symbol *b)
+{
+  symbol *achild=a->child;
+  symbol *bchild=b->child;
+  while(achild!=NULL && bchild!=NULL) {
+    if(achild->dim.array.length!=bchild->dim.array.length
+       || achild->dim.array.level!=bchild->dim.array.level)
+      return FALSE;
+    achild=achild->child;
+    bchild=bchild->child;
+  } /* while */
+  return achild==NULL && bchild==NULL;
+}
+
+/* Is this symbol a callback (public, or a forward declaration with
+ * no ordinary/stock definition behind it), as opposed to a function
+ * hookfn may hook? A mere prototype of a stock or normal function
+ * also carries uFORWARD, but its definition (uDEFINE, plus uSTOCK
+ * for stock) gives it away.
+ */
+static int hook_is_callback(symbol *sym)
+{
+  return sym!=NULL && sym->ident==iFUNCTN
+         && (sym->usage & uNATIVE)==0
+         && ((sym->usage & uPUBLIC)!=0
+             || ((sym->usage & (uFORWARD|uDEFINE|uSTOCK))==uFORWARD));
+}
+
+/* Return tags fall into three classes, and a hook must stay in the
+ * class of its target: "logic" is always the bool tag and matches
+ * only bool, "rational" is the tag named by "#pragma rational"
+ * (usually Float), and "integer" is every other tag, including
+ * anytag "_" and custom tags, which match each other freely. The
+ * bool class is checked first, so bool stays logic even in the
+ * pathological case of "#pragma rational bool"; without a rational
+ * pragma there is no rational class and a Float tag is just another
+ * integer tag, but bool is still separated.
+ */
+enum hook_return_class {
+  hookReturnLogic,
+  hookReturnRational,
+  hookReturnInteger
+};
+
+static int hook_return_class_of(int tag)
+{
+  tag&=TAGMASK;
+  if(tag==BOOLTAG)
+    return hookReturnLogic;
+  if(sc_rationaltag!=0 && tag==(sc_rationaltag & TAGMASK))
+    return hookReturnRational;
+  return hookReturnInteger;
+}
+
+/* Class name with its article, for the error 098 detail. */
+static const char *hook_return_class_name(int cls)
+{
+  switch(cls) {
+  case hookReturnLogic:
+    return "a logic";
+  case hookReturnRational:
+    return "a rational";
+  default:
+    return "an integer";
+  } /* switch */
+}
+
+/* Validate one hook against its target and report a custom error
+ * (097-099) on the hook's own line, naming only the target the user
+ * wrote. At most one error is given per hook: a callback target is
+ * reported first, then the first signature difference, then the
+ * return type.
+ *
+ * The reference signature is the previous link: the function the
+ * hook body actually calls and whose place the hook takes for the
+ * text below. That is the original function for a first hook, the
+ * earlier hook link for a later one, or the manual ALS function when
+ * a "#define" rename is in effect. In the write pass the previous
+ * link is known even when it is defined below the hook, because
+ * symbols survive the first pass, so "public" and "forward"
+ * callbacks defined later are still detected. A native declared
+ * only below the hook is the known exception: natives are deleted
+ * between passes, so such a target cannot be checked here.
+ *
+ * Return tags are separated into the logic, rational and integer
+ * classes (see hook_return_class_of()), and the boundaries are
+ * guarded in both directions: a bool target requires a bool hook, a
+ * rational target (the tag named by "#pragma rational", usually
+ * Float) requires a rational hook, and an integer target requires
+ * an integer hook, where anytag "_" and custom tags live. So anytag
+ * passes against an integer target but never against a bool or
+ * Float one, and a bool or Float hook against an integer target is
+ * an error, not a free pass. Without that, callers would read float
+ * bits as an integer (or the reverse), or a plain integer where a
+ * truth value was promised, and the error would not exist at all.
+ */
+static void hook_validate_signature(const char *target,symbol *reference,
+                                    symbol *hook,int hooktag,int hookline)
+{
+  char detail[160];
+  int expected,found,i;
+
+  if(hook==NULL || (hook->usage & uPROTOTYPED)==0 || reference==NULL)
+    return;
+
+  expected=hook_arg_count(reference);
+  found=hook_arg_count(hook);
+  detail[0]='\0';
+  if(expected!=found) {
+    const char *name=(expected>found)
+      ? reference->dim.arglist[found].name
+      : hook->dim.arglist[expected].name;
+    if(name[0]!='\0')
+      snprintf(detail,sizeof detail,
+               "expected %d parameter%s, found %d (%s \"%s\")",
+               expected,(expected==1) ? "" : "s",found,
+               (expected>found) ? "missing" : "extra",name);
+    else
+      snprintf(detail,sizeof detail,
+               "expected %d parameter%s, found %d",
+               expected,(expected==1) ? "" : "s",found);
+  } else {
+    for(i=0; i<expected; i++) {
+      if(!hook_arg_match(reference,&reference->dim.arglist[i],
+                         hook,&hook->dim.arglist[i])) {
+        const char *name=reference->dim.arglist[i].name;
+        if(name[0]=='\0')
+          name=hook->dim.arglist[i].name;
+        if(name[0]!='\0')
+          snprintf(detail,sizeof detail,
+                   "parameter %d (\"%s\") differs",i+1,name);
+        else
+          snprintf(detail,sizeof detail,
+                   "variadic parameter %d differs",i+1);
+        break;
+      } /* if */
+    } /* for */
+  } /* if */
+  if(detail[0]!='\0') {
+    errorset(sSETPOS,hookline);
+    error(97,target,detail);
+    errorset(sSETPOS,-1);
+    return;
+  } /* if */
+
+  if(hook_return_class_of(reference->tag)
+       !=hook_return_class_of(hooktag))
+    snprintf(detail,sizeof detail,
+             "the target returns %s value, "
+             "but the hook returns %s one",
+             hook_return_class_name(hook_return_class_of(reference->tag)),
+             hook_return_class_name(hook_return_class_of(hooktag)));
+  else if(!hook_return_array_match(reference,hook))
+    strcpy(detail,"array return dimensions differ");
+  if(detail[0]!='\0') {
+    errorset(sSETPOS,hookline);
+    error(98,target,detail);
+    errorset(sSETPOS,-1);
+  } /* if */
+}
+
+static void hook_validate(const char *target,const char *previous,
+                          symbol *hook,int hooktag,int hookline)
+{
+  symbol *original=findglb((char*)target,sGLOBAL);
+  symbol *prev=findglb((char*)previous,sGLOBAL);
+  symbol *reference=NULL;
+
+  if(hook==NULL || (hook->usage & uPROTOTYPED)==0)
+    return;
+
+  /* A callback is a public function, or a forward declaration with
+   * no ordinary/stock definition behind it. A mere prototype of a
+   * stock or normal function also carries uFORWARD, but its
+   * definition (uDEFINE, plus uSTOCK for stock) gives it away, and
+   * hooking such a function is exactly what hookfn is for. Both the
+   * written target and the previous link are checked: a "#define"
+   * rename must not smuggle a callback past this error, in either
+   * direction.
+   */
+  if(hook_is_callback(original) || hook_is_callback(prev)) {
+    errorset(sSETPOS,hookline);
+    error(99,target);       /* callback: use "hookcb", not "hookfn" */
+    errorset(sSETPOS,-1);
+    return;
+  } /* if */
+
+  if(prev!=NULL && prev->ident==iFUNCTN
+     && (prev->usage & uPROTOTYPED)!=0)
+    reference=prev;
+  hook_validate_signature(target,reference,hook,hooktag,hookline);
+}
+
+/* A generated name must not silently reuse a symbol the user wrote
+ * by hand. In the write pass the symbol exists already, created by
+ * this same declaration in the first pass and flagged as generated.
+ * On a collision, error 96 is given and the body is parsed under a
+ * fallback name instead of reusing (and flagging) the user's symbol,
+ * so the collision is reported the same way in both passes and no
+ * generated name leaks into a follow-up "symbol already defined"
+ * error. Returns TRUE on a collision.
+ */
+static int hook_prepare_generated(char *generated,const char *target,
+                                  symbol **existing)
+{
+  *existing=findglb(generated,sGLOBAL);
+  if(*existing==NULL || ((*existing)->flags & flagHOOKGEN)!=0)
+    return FALSE;
+  error(96,target);         /* generated hook name collides */
+  while(*existing!=NULL && ((*existing)->flags & flagHOOKGEN)==0
+        && strlen(generated)<sNAMEMAX) {
+    strcat(generated,"_");
+    *existing=findglb(generated,sGLOBAL);
+  } /* while */
+  return TRUE;
+}
+
+/* Parse one "hookfn" / "hook function" declaration. The keyword itself
+ * has already been consumed by parse(); what follows is an optional
+ * return tag, the target name and the argument list and body, exactly
+ * like a normal function definition. The body is parsed as a stock
+ * function under the generated name, with the owner of the target name
+ * still pointing at the previous link, so calling the target inside
+ * the body calls the previous link (or the original). Only after the
+ * body does the new link become the owner for the text below.
+ */
+static void parse_hookfn(void)
+{
+  int tok;
+  int tag=0;
+  cell val;
+  char *str;
+  char target[sNAMEMAX+1];
+  char effective[sNAMEMAX+1];
+  char generated[sNAMEMAX+1];
+  char previous[sNAMEMAX+1];
+  char prior_target[sNAMEMAX+1];
+  hookowner *entry;
+  symbol *existing;
+  symbol *sym;
+  int hookline=fline;       /* diagnostics point at the hook itself */
+  int validated=FALSE;
+  int collision=FALSE;
+  int define_ok=TRUE;
+
+  tok=lex(&val,&str);
+  if(tok=='(') {
+    /* "hookfn(...)" with no target is an ordinary function that happens
+     * to be named "hookfn", not a hook declaration.
+     */
+    lexpush();
+    if(!newfunc("hookfn",0,FALSE,FALSE,FALSE)) {
+      error(10);            /* invalid function or declaration */
+      lexclr(TRUE);
+      litidx=0;
+    } /* if */
+    return;
+  } /* if */
+  if(tok==tLABEL) {
+    char tagname[sNAMEMAX+1];
+    strcpy(tagname,str);    /* lex() reuses its buffer on the next call */
+    tag=pc_addtag(tagname);
+    tok=lex(&val,&str);
+  } /* if */
+  if(tok!=tSYMBOL) {
+    error(10);              /* invalid function or declaration */
+    lexclr(TRUE);           /* drop the rest of the line */
+    litidx=0;
+    return;
+  } /* if */
+  strcpy(target,str);
+
+  /* The previous link is the current owner of the name the target
+   * points at right now. An active "#define" rename (manual ALS)
+   * makes the ALS function that owner, so the first hook link calls
+   * it directly; redefining the rename to another function between
+   * hooks moves the owner, and the next hook chains onto the new
+   * one, exactly like ordinary calls below that point resolve. A
+   * define that is not a simple rename is error 112 and the hook
+   * does not take over the name.
+   *
+   * Owners are kept under both the written target and the effective
+   * name: calls below reach the parser under the effective name
+   * (the preprocessor rewrites them), while the written name is
+   * what remains if the rename is later "#undef"ed, and the hook
+   * must still be found there instead of silently dropping out of
+   * the chain.
+   */
+  define_ok=hook_resolve_define(target,effective,hookline);
+  entry=hook_find_owner(effective);
+  strcpy(previous,(entry!=NULL) ? entry->owner : effective);
+  entry=hook_find_owner(target);
+  strcpy(prior_target,(entry!=NULL) ? entry->owner : previous);
+
+  if(!hook_make_name(generated,target)) {
+    /* The name did not fit; error 95 was already given. Keep parsing
+     * the body under the truncated name so the rest of the file is
+     * still checked, but do not take over the target name.
+     */
+    hook_register_generated(generated,target);
+    hook_set_owner(effective,previous);
+    hook_set_owner(target,previous);
+    newfunc(generated,tag,FALSE,FALSE,TRUE);
+    hook_set_owner(effective,previous);
+    hook_set_owner(target,prior_target);
+    return;
+  } /* if */
+
+  collision=hook_prepare_generated(generated,target,&existing);
+
+  hook_register_generated(generated,target);
+  hook_set_owner(effective,previous);
+  hook_set_owner(target,previous);
+  if(define_ok && !collision && existing!=NULL
+     && (existing->flags & flagHOOKGEN)!=0) {
+    /* In the write pass this declaration already created the hook
+     * symbol in the first pass, and the target is known even when
+     * defined below the hook. Validating before the body keeps a
+     * signature error from cascading into generic errors where the
+     * body calls the previous link.
+     */
+    hook_validate(target,previous,existing,tag,hookline);
+    validated=TRUE;
+  } /* if */
+  if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
+    error(10);              /* invalid function or declaration */
+    lexclr(TRUE);           /* drop the rest of the line */
+    litidx=0;
+    return;
+  } /* if */
+
+  sym=findglb(generated,sGLOBAL);
+  if(sym!=NULL)
+    sym->flags|=flagHOOKGEN;
+  if(define_ok && !validated && !collision)
+    hook_validate(target,previous,sym,tag,hookline);
+  if(define_ok) {
+    hook_set_owner(effective,generated);
+    hook_set_owner(target,generated);
+  } else {
+    /* Error 112 was already given: the body was parsed so the rest
+     * of the file is still checked, but the name keeps its previous
+     * owner instead of silently chaining onto a macro expansion.
+     */
+    hook_set_owner(effective,previous);
+    hook_set_owner(target,prior_target);
+  } /* if */
+}
+
+/* Is this symbol a callback a hookcb may attach to, through its
+ * forward declaration? The forward may also have a public definition
+ * behind it (written before the hooks); a stock, ordinary or native
+ * definition behind it means the name is a function, not a callback.
+ */
+static int hookcb_is_callback_forward(symbol *sym)
+{
+  return sym!=NULL && sym->ident==iFUNCTN
+         && (sym->usage & uNATIVE)==0
+         && (sym->usage & uFORWARD)!=0
+         && ((sym->usage & uDEFINE)==0 || (sym->usage & uPUBLIC)!=0);
+}
+
+/* Why a name cannot be hooked with hookcb, or NULL when it can. The
+ * wording points at hookfn for plain functions, because that is the
+ * declaration the user probably wants there.
+ */
+static const char *hookcb_ineligible_reason(symbol *sym)
+{
+  if(sym==NULL || sym->ident!=iFUNCTN)
+    return "declare a \"forward\" for the callback before the hook";
+  if((sym->usage & uNATIVE)!=0)
+    return "it is a native function; use \"hookfn\" instead";
+  if((sym->usage & uSTOCK)!=0 && (sym->usage & uPUBLIC)==0)
+    return "it is a stock function; use \"hookfn\" instead";
+  if((sym->usage & uDEFINE)!=0 && (sym->usage & uPUBLIC)==0)
+    return "it is an ordinary function; use \"hookfn\" instead";
+  if((sym->usage & uFORWARD)==0)
+    return "declare a \"forward\" for the callback before the hook";
+  return NULL;
+}
+
+/* The generated substitute name for a chain, "Substitute_<target>".
+ * A name that does not fit, or that collides with a symbol the user
+ * wrote, is an error (95/96, naming the written target) and a
+ * fallback name is used so the body can still be parsed.
+ */
+static void hookcb_make_substitute(hookcbchain *chain)
+{
+  symbol *existing;
+  if(strlen(chain->written)+11>(size_t)sNAMEMAX) {
+    /* Errors are only reported in the write pass, so this one is
+     * stored and replayed at the first hook there.
+     */
+    chain->pending_error=95;
+    error(95,chain->written); /* generated hook name too long */
+    snprintf(chain->substitute,sizeof chain->substitute,
+             "Substitute_%s",chain->written);
+    chain->substitute[sNAMEMAX]='\0';
+    chain->valid=FALSE;
+    return;
+  } /* if */
+  strcpy(chain->substitute,"Substitute_");
+  strcat(chain->substitute,chain->written);
+  if(hook_prepare_generated(chain->substitute,chain->written,&existing))
+    chain->valid=FALSE;
+  hook_register_generated(chain->substitute,chain->written);
+}
+
+/* Register a new chain, or find the existing one this declaration
+ * belongs to. Identity is by alias: the written target and the
+ * effective name (after a "#define" rename) must agree on one chain.
+ * When they point at two different chains the rename has moved the
+ * name between two callbacks, which is error 115 rather than a
+ * silent merge of two chains.
+ */
+static hookcbchain *hookcb_get_chain(const char *target,
+                                     const char *effective,int hookline)
+{
+  hookcbchain *by_target=hookcb_find_alias(target);
+  hookcbchain *by_effective=hookcb_find_alias(effective);
+  hookcbchain *chain;
+  symbol *effsym;
+
+  if(by_target!=NULL && by_effective!=NULL && by_target!=by_effective) {
+    errorset(sSETPOS,hookline);
+    error(115,target,"the name was renamed between two callbacks");
+    errorset(sSETPOS,-1);
+    by_target->valid=FALSE;
+    return by_target;
+  } /* if */
+  chain=(by_target!=NULL) ? by_target : by_effective;
+  if(chain!=NULL) {
+    /* A later hook under a new rename: the effective name becomes
+     * another alias of the same chain, unless it is already a plain
+     * function of its own, which the rename must not smuggle in.
+     */
+    if(hookcb_find_alias(effective)!=chain) {
+      effsym=findglb((char*)effective,sGLOBAL);
+      if(effsym!=NULL && effsym->ident==iFUNCTN
+         && !hookcb_is_callback_forward(effsym)
+         && (effsym->usage & uPUBLIC)==0) {
+        chain->pending_error=113;
+        strcpy(chain->pending_detail,hookcb_ineligible_reason(effsym));
+        errorset(sSETPOS,hookline);
+        error(113,target,chain->pending_detail);
+        errorset(sSETPOS,-1);
+        chain->valid=FALSE;
+      } /* if */
+      hookcb_add_name(&chain->aliases,&chain->aliascount,
+                      &chain->aliascap,effective);
+    } /* if */
+    hookcb_add_name(&chain->aliases,&chain->aliascount,
+                    &chain->aliascap,target);
+    hookcb_add_name(&chain->renames,&chain->renamecount,
+                    &chain->renamecap,effective);
+    hookcb_clear_missing(chain);
+    return chain;
+  } /* if */
+
+  chain=(hookcbchain*)hook_alloc(sizeof(hookcbchain));
+  memset(chain,0,sizeof(hookcbchain));
+  strcpy(chain->written,target);
+  strcpy(chain->dispatcher,effective);
+  chain->valid=TRUE;
+  chain->next=hookcb_chains;
+  hookcb_chains=chain;
+  hookcb_add_name(&chain->aliases,&chain->aliascount,&chain->aliascap,target);
+  hookcb_add_name(&chain->aliases,&chain->aliascount,&chain->aliascap,effective);
+  hookcb_add_name(&chain->renames,&chain->renamecount,&chain->renamecap,effective);
+  hookcb_make_substitute(chain);
+
+  /* A public definition of the dispatcher name written before the
+   * first hook is the substitute already; the write pass re-parses
+   * it as such. A public definition of the written name under a
+   * rename is the classic ALS wrapper, not the substitute, and is
+   * left alone (see hookcb_substitute_chain()).
+   */
+  effsym=findglb((char*)effective,sGLOBAL);
+  if(effsym!=NULL && (effsym->usage & (uPUBLIC|uDEFINE))==(uPUBLIC|uDEFINE))
+    chain->has_substitute=TRUE;
+  return chain;
+}
+
+/* Parse one "hookcb" / "hook callback" declaration. The keyword has
+ * already been consumed by parse(). The link is a stock function
+ * under a generated name, like a hookfn link. While its body is
+ * parsed, every alias of the callback resolves to the next link, or
+ * to the substitute from the last link, or to nothing (error 114 on
+ * a call) when the chain ends at this link. In the first pass the
+ * next link is not known yet, so the dispatcher stands in; the
+ * write pass re-parses the body with the registered chain and the
+ * real next link.
+ */
+static void parse_hookcb(void)
+{
+  int tok;
+  int tag=0;
+  int hookline=fline;
+  int define_ok;
+  int collision;
+  int validated=FALSE;
+  int index;
+  cell val;
+  char *str;
+  char target[sNAMEMAX+1];
+  char effective[sNAMEMAX+1];
+  char generated[sNAMEMAX+1];
+  char next[sNAMEMAX+1];
+  hookcbchain *chain;
+  symbol *existing;
+  symbol *sym;
+  symbol *reference;
+
+  hookcb_pass_begin();
+  tok=lex(&val,&str);
+  if(tok=='(') {
+    /* "hookcb(...)" with no target is an ordinary function that
+     * happens to be named "hookcb", not a hook declaration.
+     */
+    lexpush();
+    if(!newfunc("hookcb",0,FALSE,FALSE,FALSE)) {
+      error(10);            /* invalid function or declaration */
+      lexclr(TRUE);
+      litidx=0;
+    } /* if */
+    return;
+  } /* if */
+  if(tok==tLABEL) {
+    char tagname[sNAMEMAX+1];
+    strcpy(tagname,str);    /* lex() reuses its buffer on the next call */
+    tag=pc_addtag(tagname);
+    tok=lex(&val,&str);
+  } /* if */
+  if(tok!=tSYMBOL) {
+    error(10);              /* invalid function or declaration */
+    lexclr(TRUE);           /* drop the rest of the line */
+    litidx=0;
+    return;
+  } /* if */
+  strcpy(target,str);
+
+  /* The target reaches the parser exactly as written (the
+   * preprocessor does not substitute it on the hook line), so an
+   * active "#define" rename is resolved here, like for hookfn. A
+   * define that is not a simple rename is error 112.
+   */
+  define_ok=hook_resolve_define(target,effective,hookline);
+  chain=hookcb_get_chain(target,effective,hookline);
+
+  /* Eligibility is judged on the effective name: its forward must
+   * be declared before the first hook, and a stock, ordinary or
+   * native function is hookfn territory. Once the chain exists the
+   * dispatcher forward is the reference; a later rename may point
+   * at a name whose forward is only declared below, for the public
+   * definition that will become the substitute.
+   */
+  if(chain->seen_links==0 && sc_status!=statFIRST
+     && chain->pending_error!=0) {
+    /* Replay the first-pass eligibility error: errors are only
+     * reported in the write pass, and by now a native target may
+     * not even exist as a symbol anymore.
+     */
+    errorset(sSETPOS,hookline);
+    if(chain->pending_error==113)
+      error(113,target,chain->pending_detail);
+    else
+      error(chain->pending_error,target);
+    errorset(sSETPOS,-1);
+    chain->pending_error=0;
+  } else if(chain->linkcount==0 && chain->seen_links==0) {
+    symbol *effsym=findglb(effective,sGLOBAL);
+    const char *reason=hookcb_ineligible_reason(effsym);
+    if(reason!=NULL) {
+      chain->pending_error=113;
+      strcpy(chain->pending_detail,reason);
+      errorset(sSETPOS,hookline);
+      error(113,target,reason);
+      errorset(sSETPOS,-1);
+      chain->valid=FALSE;
+    } /* if */
+  } /* if */
+  if(!define_ok)
+    chain->valid=FALSE;
+
+  if(sc_status==statFIRST) {
+    if(!hook_make_name(generated,target)) {
+      /* Error 95 was already given; parse the body under the
+       * truncated name and register no link.
+       */
+      hook_register_generated(generated,target);
+      chain->valid=FALSE;
+      hookcb_restore_owners(chain);
+      newfunc(generated,tag,FALSE,FALSE,TRUE);
+      hookcb_restore_owners(chain);
+      return;
+    } /* if */
+    collision=hook_prepare_generated(generated,target,&existing);
+    if(collision)
+      chain->valid=FALSE;
+    hookcb_add_name(&chain->links,&chain->linkcount,&chain->linkcap,
+                    generated);
+    index=chain->linkcount-1;
+    if(index==0) {
+      strcpy(chain->first_file,inpfname);
+      chain->first_line=hookline;
+    } /* if */
+  } else {
+    /* Write pass: the same declarations come again in the same
+     * order, so the registered links are walked by counter. The
+     * generated name is recomputed as well, to keep the per-file
+     * counter in step with the first pass.
+     */
+    char recomputed[sNAMEMAX+1];
+    index=chain->seen_links++;
+    if(hook_make_name(recomputed,target)
+       && index<chain->linkcount
+       && strcmp(recomputed,chain->links[index])==0) {
+      strcpy(generated,recomputed);
+    } else if(index<chain->linkcount) {
+      strcpy(generated,chain->links[index]);
+    } else {
+      strcpy(generated,recomputed);
+      chain->valid=FALSE;
+    } /* if */
+    collision=hook_prepare_generated(generated,target,&existing);
+  } /* if */
+
+  /* The next link, the substitute, or nothing. In the first pass
+   * later links are unknown, so the dispatcher stands in and error
+   * 114 waits for the write pass, where the chain is complete.
+   */
+  if(sc_status==statFIRST) {
+    strcpy(next,chain->dispatcher);
+  } else if(index+1<chain->linkcount) {
+    strcpy(next,chain->links[index+1]);
+  } else if(chain->has_substitute) {
+    strcpy(next,chain->substitute);
+  } else {
+    next[0]='\0';           /* chain ends here: a call is error 114 */
+  } /* if */
+
+  hook_register_generated(generated,target);
+  reference=findglb(chain->dispatcher,sGLOBAL);
+  if(!collision && existing!=NULL
+     && (existing->flags & flagHOOKGEN)!=0
+     && (reference==NULL || hookcb_is_callback_forward(reference))) {
+    /* Write pass: signature and return are checked before the body,
+     * so a mismatch does not cascade into generic errors where the
+     * body calls the next link.
+     */
+    hook_validate_signature(target,reference,existing,tag,hookline);
+    validated=TRUE;
+  } /* if */
+  if(existing!=NULL && (existing->flags & flagHOOKGEN)!=0)
+    existing->usage|=uREAD; /* a stock link is reached through the chain */
+  hookcb_set_owners(chain,next);
+  if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
+    hookcb_restore_owners(chain);
+    error(10);              /* invalid function or declaration */
+    lexclr(TRUE);           /* drop the rest of the line */
+    litidx=0;
+    return;
+  } /* if */
+  hookcb_restore_owners(chain);
+
+  sym=findglb(generated,sGLOBAL);
+  if(sym!=NULL) {
+    sym->flags|=flagHOOKGEN;
+    if((sym->usage & uDEFINE)==0) {
+      /* A hook without a body would register a link that does not
+       * exist; say so on the hook's own line.
+       */
+      errorset(sSETPOS,hookline);
+      error(116,target);
+      errorset(sSETPOS,-1);
+      chain->valid=FALSE;
+    } /* if */
+  } /* if */
+  if(!validated && !collision
+     && (reference==NULL || hookcb_is_callback_forward(reference)))
+    hook_validate_signature(target,reference,sym,tag,hookline);
+}
+
+/* Is the "public" definition about to be parsed the substitute of a
+ * callback chain? The name reaches declfuncvar() already substituted
+ * by any "#define" rename, so it is looked up among the chain
+ * aliases. In the first pass a chain only exists once a hook has
+ * been seen, so a public written before the hooks is parsed
+ * normally there and intercepted in the write pass instead.
+ */
+static hookcbchain *hookcb_substitute_chain(const char *name)
+{
+  hookcbchain *chain;
+  hookcb_pass_begin();
+  chain=hookcb_find_alias(name);
+  if(chain==NULL || chain->linkcount==0)
+    return NULL;
+  if(strcmp(name,chain->dispatcher)!=0 && chain->has_substitute
+     && strcmp(name,chain->substitute_name)!=0)
+    return NULL;            /* the ALS wrapper, not the substitute */
+  hookcb_clear_missing(chain);
+  return chain;
+}
+
+/* Parse the user's final "public" definition as the chain's stock
+ * substitute. declfuncvar() has consumed "public" and the tag, and
+ * the current token is the function name; the argument list and
+ * body follow. Inside the body the name as written recurses through
+ * the dispatcher (the whole chain), while the other aliases keep
+ * resolving to themselves, so an ALS wrapper that calls the final
+ * ALS name still reaches that function and not the chain again.
+ * Returns TRUE when the definition was taken over.
+ */
+static int hookcb_parse_substitute(hookcbchain *chain,const char *name,
+                                   int tag)
+{
+  int defline=fline;
+  char generated[sNAMEMAX+1];
+  symbol *existing;
+  symbol *sym;
+  symbol *reference;
+  int i;
+
+  if(chain->substitute_seen) {
+    /* A second public definition of the same callback. Parse the
+     * body under a fallback name so the rest of the file is still
+     * checked, and name only the callback the user wrote.
+     */
+    strcpy(generated,chain->substitute);
+    strcat(generated,"_");
+    hook_register_generated(generated,chain->written);
+    error(115,chain->written,"the callback is already defined");
+    chain->valid=FALSE;
+    hookcb_restore_owners(chain);
+    if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
+      error(10);            /* invalid function or declaration */
+      lexclr(TRUE);
+      litidx=0;
+    } /* if */
+    hookcb_restore_owners(chain);
+    return TRUE;
+  } /* if */
+  chain->substitute_seen=TRUE;
+  chain->has_substitute=TRUE;
+  strcpy(chain->substitute_name,name);
+  strcpy(generated,chain->substitute);
+  hook_prepare_generated(generated,chain->written,&existing);
+  hook_register_generated(generated,chain->written);
+
+  if(existing!=NULL && (existing->flags & flagHOOKGEN)!=0)
+    existing->usage|=uREAD; /* reached from the last link */
+  for(i=0; i<chain->aliascount; i++)
+    hook_set_owner(chain->aliases[i],chain->aliases[i]);
+  hook_set_owner(name,chain->dispatcher);
+  if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
+    hookcb_restore_owners(chain);
+    error(10);              /* invalid function or declaration */
+    lexclr(TRUE);
+    litidx=0;
+    return TRUE;
+  } /* if */
+  hookcb_restore_owners(chain);
+
+  sym=findglb(generated,sGLOBAL);
+  if(sym!=NULL) {
+    sym->flags|=flagHOOKGEN;
+    if((sym->usage & uDEFINE)==0) {
+      /* Only a prototype ("public OnTest();"), not the final
+       * definition: the chain still has no substitute, and a real
+       * definition below must still be taken over.
+       */
+      chain->substitute_seen=FALSE;
+      chain->has_substitute=FALSE;
+      chain->substitute_name[0]='\0';
+      return TRUE;
+    } /* if */
+  } /* if */
+  reference=findglb(chain->dispatcher,sGLOBAL);
+  if(reference==NULL || hookcb_is_callback_forward(reference))
+    hook_validate_signature(chain->written,reference,sym,tag,defline);
+  return TRUE;
+}
+
+/* After parsing, in the write pass: turn every dispatcher into the
+ * public entry point of its chain. The dispatcher symbol (the
+ * forward) takes the first link's address, so the AMX public table
+ * holds the callback's real name pointing straight at the first
+ * stock link, which forwards parameters and return value exactly.
+ * Reachability is marked explicitly (uREAD plus a referrer), so
+ * reduce_referrers() keeps every link and the substitute even when
+ * a link cuts the chain or the public definition came first.
+ */
+static void hookcb_finish(void)
+{
+  hookcbchain *chain;
+  if(sc_status==statFIRST)
+    return;
+  for(chain=hookcb_chains; chain!=NULL; chain=chain->next) {
+    symbol *dispatcher=findglb(chain->dispatcher,sGLOBAL);
+    symbol *first;
+    int i;
+    if(!chain->valid || chain->linkcount==0 || dispatcher==NULL)
+      continue;
+    if((dispatcher->usage & uDEFINE)!=0
+       && (dispatcher->flags & flagHOOKGEN)==0) {
+      /* The dispatcher name is already defined by a function that
+       * was not taken over as the substitute; aliasing it would
+       * silently replace the user's function.
+       */
+      errorset(sSETPOS,chain->first_line);
+      error(115,chain->written,
+            "the callback name is already defined by another function");
+      errorset(sSETPOS,-1);
+      chain->valid=FALSE;
+      continue;
+    } /* if */
+    first=findglb(chain->links[0],sGLOBAL);
+    if(first==NULL)
+      continue;
+    dispatcher->usage|=uPUBLIC|uDEFINE;
+    dispatcher->usage&=~uMISSING;
+    dispatcher->addr=first->addr;
+    first->usage|=uREAD;
+    refer_symbol(first,dispatcher);
+    for(i=0; i+1<chain->linkcount; i++) {
+      symbol *link=findglb(chain->links[i],sGLOBAL);
+      symbol *nextlink=findglb(chain->links[i+1],sGLOBAL);
+      if(link!=NULL && nextlink!=NULL) {
+        nextlink->usage|=uREAD;
+        refer_symbol(nextlink,link);
+      } /* if */
+    } /* for */
+    if(chain->has_substitute && chain->linkcount>0) {
+      symbol *last=findglb(chain->links[chain->linkcount-1],sGLOBAL);
+      symbol *substitute=findglb(chain->substitute,sGLOBAL);
+      if(last!=NULL && substitute!=NULL) {
+        substitute->usage|=uREAD;
+        refer_symbol(substitute,last);
+      } /* if */
+    } /* if */
+  } /* for */
+}
+
 #if !defined NO_MAIN
 
 #if defined __TURBOC__ && !defined __32BIT__
@@ -281,6 +1737,8 @@ static char *prefix[3]={ "error", "fatal error", "warning" };
     char *pre;
 
     pre=prefix[number/100];
+    if (number>=112 && number<200)
+      pre=prefix[0];        /* hooking errors: ordinary, not fatal */
     if (number>=200 && pc_geterrorwarnings()){
       pre=prefix[0];
     }
@@ -764,6 +2222,11 @@ int pc_compile(int argc, char *argv[])
   preprocess();                         /* fetch first line */
   parse();                              /* process all input */
   warnstack_cleanup();
+  /* Callback hook chains are complete now: make every dispatcher
+   * the public entry point of its chain before the trailer and the
+   * symbol tests look at the public table.
+   */
+  hookcb_finish();
   if (sc_listing)
     goto cleanup;
   /* inpf is already closed when readline() attempts to pop of a file */
@@ -867,6 +2330,7 @@ cleanup:
   #endif
   delete_autolisttable();
   delete_heaplisttable();
+  hook_delete();
   if (errnum!=0) {
     if (strempty(errfname))
       pc_printf("\n%d Error%s.\n",errnum,(errnum>1) ? "s" : "");
@@ -980,6 +2444,7 @@ static void resetglobals(void)
   pc_loopcond=0;
   emit_flags=0;
   emit_stgbuf_idx=-1;
+  hook_reset();         /* rebuild hook owners/counters in every pass */
 }
 
 static void initglobals(void)
@@ -1848,13 +3313,46 @@ static void parse(void)
       break;
     case t__PRAGMA:
     case tLABEL:
-    case tSYMBOL:
     case tOPERATOR:
       lexpush();
       if (!newfunc(NULL,-1,FALSE,FALSE,FALSE)) {
         error(10);              /* illegal function or declaration */
         lexclr(TRUE);           /* drop the rest of the line */
         litidx=0;               /* drop the literal queue too */
+      } /* if */
+      break;
+    case tSYMBOL:
+      /* "hookfn", "hook function", "hookcb" and "hook callback" are
+       * contextual keywords: they are only special in declaration
+       * position, so existing code using "hook" (or even "hookfn")
+       * as an ordinary name elsewhere keeps working, and a function
+       * actually named "hook" can still be defined as "hook(...)".
+       */
+      if (strcmp(str,"hookfn")==0) {
+        parse_hookfn();
+      } else if(strcmp(str,"hookcb")==0) {
+        parse_hookcb();
+      } else if (strcmp(str,"hook")==0) {
+        int tok2=lex(&val,&str);
+        if (tok2==tSYMBOL && strcmp(str,"function")==0) {
+          parse_hookfn();
+        } else if(tok2==tSYMBOL && strcmp(str,"callback")==0) {
+          parse_hookcb();
+        } else {
+          lexpush();
+          if (!newfunc("hook",0,FALSE,FALSE,FALSE)) {
+            error(10);          /* illegal function or declaration */
+            lexclr(TRUE);       /* drop the rest of the line */
+            litidx=0;           /* drop the literal queue too */
+          } /* if */
+        } /* if */
+      } else {
+        lexpush();
+        if (!newfunc(NULL,-1,FALSE,FALSE,FALSE)) {
+          error(10);            /* illegal function or declaration */
+          lexclr(TRUE);         /* drop the rest of the line */
+          litidx=0;             /* drop the literal queue too */
+        } /* if */
       } /* if */
       break;
     case tNATIVE:
@@ -2081,6 +3579,16 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
     tok=lex(&val,&str);
   } /* if */
 
+  if(tok==tLABEL) {
+    /* A return tag after the class specifiers, as in
+     * "public Float:OnTest()".
+     */
+    char tagname[sNAMEMAX+1];
+    strcpy(tagname,str);    /* lex() reuses its buffer on the next call */
+    tag=pc_addtag(tagname);
+    tok=lex(&val,&str);
+  } /* if */
+
   if (tok!=tSYMBOL && tok!=tOPERATOR) {
     lexpush();
     needtoken(tSYMBOL);
@@ -2099,6 +3607,17 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
     /* so tok is tSYMBOL */
     assert(strlen(str)<=sNAMEMAX);
     strcpy(name,str);
+    if(fpublic && !fstock && !fconst) {
+      /* The final public definition of a hooked callback is parsed
+       * as the chain's stock substitute; only the dispatcher stays
+       * public, under the callback's real name.
+       */
+      hookcbchain *chain=hookcb_substitute_chain(name);
+      if(chain!=NULL) {
+        hookcb_parse_substitute(chain,name,tag);
+        return;
+      } /* if */
+    } /* if */
     /* only variables can be "const" or both "public" and "stock" */
     invalidfunc= fconst || (fpublic && fstock);
     if (invalidfunc || !newfunc(name,tag,fpublic,fstatic,fstock)) {
@@ -3732,6 +5251,16 @@ SC_FUNC char *funcdisplayname(char *dest,char *funcname)
   char opname[10];
   constvalue *tagsym[2];
   int unary;
+  const char *hooktarget=hook_target_name(funcname);
+
+  if (hooktarget!=NULL) {
+    /* A generated hook link is shown under the name the user wrote;
+     * the generated name is an implementation detail.
+     */
+    if (dest!=funcname)
+      strcpy(dest,hooktarget);
+    return dest;
+  } /* if */
 
   if (isalpha(*funcname) || *funcname=='_' || *funcname==PUBLIC_CHAR || *funcname=='\0') {
     if (dest!=funcname)

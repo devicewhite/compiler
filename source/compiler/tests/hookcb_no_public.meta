@@ -1,0 +1,11 @@
+{
+  'test_type': 'runtime',
+  'output': """
+hook1=10
+hook2=11
+result=11
+
+hookcb_no_public.amx returns 0
+  """,
+  'should_fail': False
+}

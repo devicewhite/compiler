@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+value=11
+
+hookfn_return_anytag_ok.amx returns 0
+  """,
+  'should_fail': False
+}

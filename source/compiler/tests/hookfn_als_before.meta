@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+before=1 middle=11 after=111
+
+hookfn_als_before.amx returns 0
+  """,
+  'should_fail': False
+}

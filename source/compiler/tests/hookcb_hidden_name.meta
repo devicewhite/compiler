@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookcb_hidden_name.pwn(7) : warning 209: function "OnTest" should return a value
+  """
+}

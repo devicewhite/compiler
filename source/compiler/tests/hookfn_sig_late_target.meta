@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookfn_sig_late_target.pwn(1) : error 097: hook signature for "value" does not match the target (expected 1 parameter, found 2 (extra "b"))
+  """
+}

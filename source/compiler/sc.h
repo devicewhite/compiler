@@ -243,6 +243,7 @@ typedef struct s_symbol {
 #define uMODIFIED   0x4000
 
 #define flagDEPRECATED 0x01  /* symbol is deprecated (avoid use) */
+#define flagHOOKGEN   0x02  /* generated hook link; hide its generated name */
 #define flagNAKED     0x10  /* function is naked */
 #define flagPREDEF    0x20  /* symbol is pre-defined; successor of uPREDEF */
 
@@ -706,6 +707,15 @@ SC_FUNC void check_index_tagmismatch(char *symname,int expectedtag,int actualtag
 SC_FUNC void check_tagmismatch(int formaltag,int actualtag,int allowcoerce,int errline);
 SC_FUNC void check_tagmismatch_multiple(int formaltags[],int numtags,int actualtag,int errline);
 SC_FUNC char *funcdisplayname(char *dest,char *funcname);
+/* Native function hooking ("hookfn" / "hook function"), implemented in sc1.c.
+ * hook_reset() rebuilds the per-pass state (current owner of each hooked
+ * name and the per-file counters); the generated-name -> target map used to
+ * hide generated names in diagnostics survives between passes and is only
+ * released by hook_delete() at the end of the compilation. */
+SC_FUNC void hook_reset(void);
+SC_FUNC void hook_delete(void);
+SC_FUNC symbol *hook_resolve(const char *name,symbol *sym);
+SC_FUNC const char *hook_target_name(const char *generated);
 SC_FUNC int constexpr(cell *val,int *tag,symbol **symptr);
 SC_FUNC constvalue *append_constval(constvalue_root *table,const char *name,cell val,int index);
 SC_FUNC constvalue *find_constval(constvalue_root *table,char *name,int index);

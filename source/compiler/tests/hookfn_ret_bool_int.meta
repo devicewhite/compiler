@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookfn_ret_bool_int.pwn(6) : error 098: hook return type for "flag" does not match the target (the target returns a logic value, but the hook returns an integer one)
+  """
+}

@@ -133,7 +133,12 @@ static char *errmsg[] = {
 /*091*/  "ambiguous constant; tag override is required (symbol \"%s\")\n",
 /*092*/  "functions may not return arrays of unknown size (symbol \"%s\")\n",
 /*093*/  "\"__addressof\" operator is invalid in preprocessor expressions\n",
-/*094*/  "division by zero\n"
+/*094*/  "division by zero\n",
+/*095*/  "generated hook name for \"%s\" exceeds the maximum symbol name length\n",
+/*096*/  "generated hook name for \"%s\" collides with an existing symbol\n",
+/*097*/  "hook signature for \"%s\" does not match the target (%s)\n",
+/*098*/  "hook return type for \"%s\" does not match the target (%s)\n",
+/*099*/  "\"%s\" is a callback; use \"hookcb\" instead of \"hookfn\"\n"
 };
 
 static char *fatalmsg[] = {
@@ -155,6 +160,19 @@ static char *fatalmsg[] = {
 /*109*/  "invalid path: \"%s\"\n",
 /*110*/  "assertion failed: %s\n",
 /*111*/  "user error: %s\n"
+};
+
+/* The ordinary error range (001-099) is full and 100-111 are fatal
+ * errors, so the hooking errors that came later live in the unused
+ * 112-199 range. They are ordinary, non-fatal errors; error() below
+ * treats them exactly like the 001-099 range.
+ */
+static char *hookerrmsg[] = {
+/*112*/  "hook target \"%s\" is renamed by a \"#define\" that is not a simple rename; only \"#define %s <function>\" can be hooked\n",
+/*113*/  "\"%s\" cannot be hooked with \"hookcb\" (%s)\n",
+/*114*/  "hook for \"%s\" calls the next link, but there is no next hook or public definition\n",
+/*115*/  "hook chain for \"%s\" conflicts with another hook chain (%s)\n",
+/*116*/  "hook declaration for \"%s\" must have a body\n"
 };
 
 static char *warnmsg[] = {
@@ -264,7 +282,7 @@ SC_FUNC int error(long number,...)
    * the error reporting is enabled only in the second pass (and only when
    * actually producing output). Fatal errors may never be ignored.
    */
-  if ((errflag || sc_status!=statWRITE) && (number<100 || number>=200))
+  if ((errflag || sc_status!=statWRITE) && (number<100 || number>=112))
     return 0;
 
   /* also check for disabled warnings */
@@ -281,11 +299,17 @@ SC_FUNC int error(long number,...)
     pre=prefix[0];
     errflag=TRUE;       /* set errflag (skip rest of erroneous expression) */
     errnum++;
-  } else if (number<200) {
+  } else if (number<112) {
     assert(number>=100 && number<(100+arraysize(fatalmsg)));
     msg=fatalmsg[number-100];
     pre=prefix[1];
     errnum++;           /* a fatal error also counts as an error */
+  } else if (number<200) {
+    assert(number>=112 && number<(112+arraysize(hookerrmsg)));
+    msg=hookerrmsg[number-112];
+    pre=prefix[0];
+    errflag=TRUE;       /* set errflag (skip rest of erroneous expression) */
+    errnum++;
   } else if (errwarn) {
     assert(number>=200 && number<(200+arraysize(warnmsg)));
     msg=warnmsg[number-200];
@@ -338,7 +362,7 @@ SC_FUNC int error(long number,...)
   } /* if */
   va_end(argptr);
 
-  if ((number>=100 && number<200) || errnum>25){
+  if ((number>=100 && number<112) || errnum>25){
     if (errfname[0]=='\0') {
       va_start(argptr,number);
       pc_error(0,"\nCompilation aborted.\n\n",NULL,0,0,argptr);
@@ -542,6 +566,8 @@ static int find_closest_symbol_table(const char *name,const symbol *root,int sym
   assert(name!=NULL);
   max_dist=get_max_dist(name);
   for (sym=root->next; sym!=NULL; sym=sym->next) {
+    if ((sym->flags & flagHOOKGEN)!=0)
+      continue;         /* never suggest a generated hook name */
     if (sym->fnumber!=-1 && sym->fnumber!=fcurrent)
       continue;
     if ((sym->usage & uDEFINE)==0 && (sym->ident!=iFUNCTN || (sym->usage & (uNATIVE | uPROTOTYPED))!=uPROTOTYPED))
@@ -691,7 +717,7 @@ SC_FUNC int error_suggest(int number,const char *name,const char *name2,int type
   /* don't bother finding the closest names on errors
    * that aren't going to be shown on the 1'st pass
    */
-  if ((errflag || sc_status!=statWRITE) && (number<100 || number>=200))
+  if ((errflag || sc_status!=statWRITE) && (number<100 || number>=112))
     return 0;
 
   if (type==estSYMBOL) {

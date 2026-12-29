@@ -1930,6 +1930,87 @@ static int substpattern(unsigned char *line,size_t buffersize,char *pattern,char
   return match;
 }
 
+/* Is the identifier at "start" the target name of a hook declaration
+ * ("hookfn [Tag:]target(...)", "hook function [Tag:]target(...)",
+ * "hookcb [Tag:]target(...)" or "hook callback [Tag:]target(...)")
+ * that begins this line? The target must reach the parser exactly as
+ * the user wrote it, even when a "#define" renames it: a manual ALS
+ * chain ("#define print als_print") is resolved by the hook parser
+ * itself, which consults the define table and makes the ALS function
+ * the previous link of the chain. Substituting the target here would
+ * hide the written name from the parser (diagnostics would name the
+ * ALS function instead) and a non-rename define would rewrite the
+ * declaration into garbage before anyone could report it clearly.
+ * Everything else on the line is still substituted as usual.
+ *
+ * If "hookfn", "hookcb" or "hook" is itself defined as a macro, the
+ * macro wins and this is not our declaration at all, so nothing is
+ * protected.
+ * The check runs again for every identifier on the line, which keeps
+ * it correct when an earlier substitution on the same line (a macro
+ * for the return tag, say) shifts the target's position.
+ */
+static int is_hook_target(const unsigned char *line,
+                          const unsigned char *start)
+{
+  const unsigned char *ptr=line;
+  const unsigned char *ident;
+  int len;
+
+  while(*ptr<=' ' && *ptr!='\0')
+    ptr++;
+  ident=ptr;
+  while(alphanum(*ptr))
+    ptr++;
+  len=(int)(ptr-ident);
+  if(len==6 && (strncmp((const char*)ident,"hookfn",6)==0
+                || strncmp((const char*)ident,"hookcb",6)==0)) {
+    char keyword[7];
+    memcpy(keyword,ident,6);
+    keyword[6]='\0';
+    if(find_subst(keyword,6)!=NULL)
+      return FALSE;         /* the keyword is a user macro, not ours */
+  } else if(len==4 && strncmp((const char*)ident,"hook",4)==0) {
+    if(find_subst("hook",4)!=NULL)
+      return FALSE;         /* "hook" is a user macro, not our keyword */
+    while(*ptr<=' ' && *ptr!='\0')
+      ptr++;
+    ident=ptr;
+    while(alphanum(*ptr))
+      ptr++;
+    if(!((int)(ptr-ident)==8 && strncmp((const char*)ident,"function",8)==0)
+       && !((int)(ptr-ident)==8 && strncmp((const char*)ident,"callback",8)==0))
+      return FALSE;         /* "hook" not followed by "function"/"callback" */
+  } else {
+    return FALSE;           /* the line does not start a hook declaration */
+  } /* if */
+
+  /* Optional return tag: "hookfn Float:target(...)". The first
+   * identifier after the keyword is the tag only when a ':' follows
+   * it; otherwise it is the target itself.
+   */
+  while(*ptr<=' ' && *ptr!='\0')
+    ptr++;
+  ident=ptr;
+  while(alphanum(*ptr))
+    ptr++;
+  if(ptr==ident)
+    return FALSE;           /* no target name on this line */
+  while(*ptr<=' ' && *ptr!='\0')
+    ptr++;
+  if(*ptr==':') {
+    ptr++;
+    while(*ptr<=' ' && *ptr!='\0')
+      ptr++;
+    ident=ptr;
+    while(alphanum(*ptr))
+      ptr++;
+    if(ptr==ident)
+      return FALSE;         /* tag with no target name behind it */
+  } /* if */
+  return ident==start;
+}
+
 static void substallpatterns(unsigned char *line,int buffersize)
 {
   unsigned char *start, *end;
@@ -1975,6 +2056,10 @@ static void substallpatterns(unsigned char *line,int buffersize)
       end++;
     } /* while */
     assert(prefixlen>0);
+    if(imlstring==0 && is_hook_target(line,start)) {
+      start=end;            /* hook target: the parser resolves defines */
+      continue;
+    } /* if */
     subst=find_subst((char*)start,prefixlen);
     if (subst!=NULL) {
       /* properly match the pattern and substitute */

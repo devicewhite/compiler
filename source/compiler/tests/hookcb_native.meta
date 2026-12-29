@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookcb_native.pwn(3) : error 113: "tick" cannot be hooked with "hookcb" (it is a native function; use "hookfn" instead)
+  """
+}

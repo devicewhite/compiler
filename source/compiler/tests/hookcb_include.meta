@@ -1,0 +1,12 @@
+{
+  'test_type': 'runtime',
+  'output': """
+a=10
+b=11
+public=12
+result=12
+
+hookcb_include.amx returns 0
+  """,
+  'should_fail': False
+}

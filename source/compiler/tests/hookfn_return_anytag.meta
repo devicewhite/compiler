@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookfn_return_anytag.pwn(8) : error 098: hook return type for "value" does not match the target (the target returns an integer value, but the hook returns a rational one)
+  """
+}

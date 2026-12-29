@@ -1408,8 +1408,14 @@ static int hier2(value *lval)
     if (tok!=tSYMBOL)
       return error_suggest(20,st,NULL,estNONSYMBOL,tok);    /* invalid symbol name */
     sym=findloc(st);
-    if (sym==NULL)
+    if (sym==NULL) {
       sym=findglb(st,sSTATEVAR);
+      /* The address of a hooked function is the address of its
+       * current owner, exactly like a call to it.
+       */
+      if (sym==NULL || sym->ident==iFUNCTN)
+        sym=hook_resolve(st,sym);
+    } /* if */
     if (sym==NULL) {
       return error_suggest(17,st,NULL,estSYMBOL,esfADDRESSOF);  /* undefined symbol */
     } else if ((sym->usage & uDEFINE)==0) {
@@ -2104,7 +2110,15 @@ static int primary(value *lval)
       } /* if */
     } /* if */
     /* now try a global variable */
-    if ((sym=findglb(st,sSTATEVAR))!=NULL) {
+    sym=findglb(st,sSTATEVAR);
+    /* If this name is hooked, a call goes to its current owner: the
+     * latest hook declared above this point, or the previous link
+     * while inside a hook body. Resolve before the prototype checks
+     * below, so they judge the function that will actually be called.
+     */
+    if (sym==NULL || sym->ident==iFUNCTN || sym->ident==iREFFUNC)
+      sym=hook_resolve(st,sym);
+    if (sym!=NULL) {
       if (sym->ident==iFUNCTN || sym->ident==iREFFUNC) {
         /* if the function is only in the table because it was inserted as a
          * stub in the first pass (i.e. it was "used" but never declared or

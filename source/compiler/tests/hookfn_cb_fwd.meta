@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookfn_cb_fwd.pwn(3) : error 099: "OnGameModeInit" is a callback; use "hookcb" instead of "hookfn"
+  """
+}

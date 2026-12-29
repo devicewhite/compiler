@@ -1,0 +1,7 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookcb_no_body.pwn(3) : warning 218: old style prototypes used with optional semicolons
+hookcb_no_body.pwn(3) : error 116: hook declaration for "OnTest" must have a body
+  """
+}

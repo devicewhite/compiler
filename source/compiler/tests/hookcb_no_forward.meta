@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookcb_no_forward.pwn(1) : error 113: "OnTest" cannot be hooked with "hookcb" (declare a "forward" for the callback before the hook)
+  """
+}

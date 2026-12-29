@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+value=11111
+
+hookfn_als_redefine.amx returns 0
+  """,
+  'should_fail': False
+}

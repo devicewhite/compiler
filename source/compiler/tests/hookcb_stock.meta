@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookcb_stock.pwn(6) : error 113: "value" cannot be hooked with "hookcb" (it is a stock function; use "hookfn" instead)
+  """
+}

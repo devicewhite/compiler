@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookfn_sig_missing_param.pwn(6) : error 097: hook signature for "value" does not match the target (expected 2 parameters, found 1 (missing "b"))
+  """
+}

@@ -1,0 +1,7 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookfn_cb_pub.pwn(1) : error 099: "OnGameModeInit" is a callback; use "hookcb" instead of "hookfn"
+hookfn_cb_pub.pwn(6) : warning 235: public function lacks forward declaration (symbol "OnGameModeInit")
+  """
+}

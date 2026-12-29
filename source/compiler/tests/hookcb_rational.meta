@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+ok=1
+
+hookcb_rational.amx returns 0
+  """,
+  'should_fail': False
+}

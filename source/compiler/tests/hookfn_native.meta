@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+native hook
+
+hookfn_native.amx returns 0
+  """,
+  'should_fail': False
+}

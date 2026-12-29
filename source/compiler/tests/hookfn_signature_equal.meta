@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+value=171
+
+hookfn_signature_equal.amx returns 0
+  """,
+  'should_fail': False
+}

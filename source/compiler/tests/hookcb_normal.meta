@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookcb_normal.pwn(6) : error 113: "value" cannot be hooked with "hookcb" (it is an ordinary function; use "hookfn" instead)
+  """
+}

@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookfn_sig_default.pwn(6) : error 097: hook signature for "value" does not match the target (parameter 1 ("a") differs)
+  """
+}
