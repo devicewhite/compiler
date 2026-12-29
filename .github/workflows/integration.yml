@@ -42,10 +42,16 @@ jobs:
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DBUILD_TESTING=OFF
           cmake --build build -j4 --target pawncc
+          # Stage pawncc away from the repository: since the
+          # BinReloc fallback, a pawncc in build/ finds the
+          # repository include/default.inc, which collides with
+          # the natives the test gamemodes declare by hand.
+          mkdir -p /tmp/pawncc-bin
+          cp build/pawncc build/libpawnc.so /tmp/pawncc-bin/
 
       - name: Compile the test gamemode
         run: |
-          ./build/pawncc tests/integration/hooktest.pwn \
+          LD_LIBRARY_PATH=/tmp/pawncc-bin /tmp/pawncc-bin/pawncc tests/integration/hooktest.pwn \
             -otests/integration/hooktest.amx
           ls -l tests/integration/hooktest.amx
 
@@ -91,7 +97,7 @@ jobs:
       - name: Compile and run GunGame hook demo
         run: |
           git clone --depth 1 https://github.com/openmultiplayer/omp-stdlib.git /tmp/omp-stdlib
-          ./build/pawncc -i/tmp/omp-stdlib tests/integration/gungame-hook.pwn \
+          LD_LIBRARY_PATH=/tmp/pawncc-bin /tmp/pawncc-bin/pawncc -i/tmp/omp-stdlib tests/integration/gungame-hook.pwn \
             -otests/integration/gungame-hook.amx
           cp tests/integration/gungame-hook.amx Server/gamemodes/
           python3 - <<'EOF'

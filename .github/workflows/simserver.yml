@@ -42,6 +42,12 @@ jobs:
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DBUILD_TESTING=OFF
           cmake --build build -j4 --target pawncc
+          # Stage pawncc away from the repository: since the
+          # BinReloc fallback, a pawncc in build/ finds the
+          # repository include/default.inc, which collides with
+          # the natives the test gamemodes declare by hand.
+          mkdir -p /tmp/pawncc-bin
+          cp build/pawncc build/libpawnc.so /tmp/pawncc-bin/
 
       # -DLINUX: amx.c only includes <wchar.h> (for wcslen) when
       # LINUX is defined; it also pulls in <sclinux.h> and
@@ -62,7 +68,7 @@ jobs:
 
       - name: Compile the test gamemode
         run: |
-          ./build/pawncc tests/simserver/gamemode.pwn \
+          LD_LIBRARY_PATH=/tmp/pawncc-bin /tmp/pawncc-bin/pawncc tests/simserver/gamemode.pwn \
             -otests/simserver/gamemode.amx
           ls -l tests/simserver/gamemode.amx
 
