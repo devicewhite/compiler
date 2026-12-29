@@ -7,7 +7,7 @@ includes gate features on `__Pawn`/`__PawnBuild`, and feature
 detection for our syntax belongs to the syntax itself, not to a
 borrowed version number.
 
-Current Neon version: **1.2.2.19**
+Current Neon version: **1.2.4.23**
 
 ## How the numbers move
 
@@ -29,3 +29,4 @@ Current Neon version: **1.2.2.19**
 - **1.1.1.5** — correction: `hookcb` substitute code generation (a public defined before the hooks recursed forever).
 - **1.1.2.15** — correction: hook substitutes kept reachable in referrer reduction (a stock only called from a substitute lost its body).
 - **1.2.2.19** — `__args__` variadic argument forwarding, with its custom error 117.
+- **1.2.4.23** — two corrections: variadic tag lists may narrow but never widen (the `printf` hook signature check), and `error()` renamed to `sc_error()` so the C library `error()` can no longer hijack diagnostics.

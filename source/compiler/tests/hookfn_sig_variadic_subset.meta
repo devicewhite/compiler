@@ -1,0 +1,9 @@
+{
+  'test_type': 'runtime',
+  'output': """
+subset 42
+
+hookfn_sig_variadic_subset.amx returns 0
+  """,
+  'should_fail': False
+}

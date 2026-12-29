@@ -1,0 +1,8 @@
+{
+  'test_type': 'runtime',
+  'output': """
+5 5
+hookfn_printf_default.amx returns 0
+  """,
+  'should_fail': False
+}

@@ -100,7 +100,7 @@ SC_FUNC void pushstk(stkitem val)
     assert(newsize>stktop);
     newstack=(stkitem*)realloc(stack,newsize*sizeof(stkitem));
     if (newstack==NULL)
-      error(102,"parser stack");  /* stack overflow (recursive include?) */
+      sc_error(102,"parser stack");  /* stack overflow (recursive include?) */
     stack=newstack;
     stktop=newsize;
   } /* if */
@@ -148,12 +148,12 @@ SC_FUNC int plungequalifiedfile(char *name,char new_extensions)
   ext_idx=0;
   path=(char *)malloc(strlen(name)+sizeof(extensions[0]));
   if (path==NULL)
-    error(103);                 /* insufficient memory */
+    sc_error(103);                 /* insufficient memory */
   strcpy(path,name);
   real_path=(char *)malloc(strlen(name)+sizeof(extensions[0]));
   if (real_path==NULL) {
     free(path);
-    error(103);                 /* insufficient memory */
+    sc_error(103);                 /* insufficient memory */
   } /* if */
   do {
     found=TRUE;
@@ -199,7 +199,7 @@ SC_FUNC int plungequalifiedfile(char *name,char new_extensions)
   PUSHSTK_I(fline);
   inpfname=path;            /* set name of include file */
   if (inpfname==NULL)
-    error(103);             /* insufficient memory */
+    sc_error(103);             /* insufficient memory */
   inpf=fp;                  /* set input file pointer to include file */
   fnumber++;
   fline=0;                  /* set current line number to 0 */
@@ -266,7 +266,7 @@ static void check_empty(const unsigned char *lptr)
   while (*lptr<=' ' && *lptr!='\0')
     lptr++;
   if (*lptr!='\0')
-    error(38);          /* extra characters on line */
+    sc_error(38);          /* extra characters on line */
 }
 
 /*  doinclude
@@ -309,7 +309,7 @@ static void doinclude(int silent)
   name[i]='\0';                 /* zero-terminate the string */
 
   if (*lptr!=c) {               /* verify correct string termination */
-    error(37);                  /* invalid string */
+    sc_error(37);                  /* invalid string */
     return;
   } /* if */
   if (c!='\0')
@@ -344,7 +344,7 @@ static void doinclude(int silent)
     if (result && pc_compat)
       add_constant(symname,1,sGLOBAL,0);
     else if (!result && !silent)
-      error(100,name);          /* cannot read from ... (fatal error) */
+      sc_error(100,name);          /* cannot read from ... (fatal error) */
   } /* if */
 }
 
@@ -369,7 +369,7 @@ static void readline(unsigned char *line)
   do {
     if (inpf==NULL || pc_eofsrc(inpf)) {
       if (cont)
-        error(49);        /* invalid line continuation */
+        sc_error(49);        /* invalid line continuation */
       if (inpf!=NULL && inpf!=inpf_org)
         pc_closesrc(inpf);
       i=POPSTK_I();
@@ -381,9 +381,9 @@ static void readline(unsigned char *line)
          */
         assert(iflevel>=0);
         if (iflevel>0)
-          error(1,"#endif","-end of file-");
+          sc_error(1,"#endif","-end of file-");
         else if (icomment!=0)
-          error(1,"*/","-end of file-");
+          sc_error(1,"*/","-end of file-");
         return;
       } /* if */
       fline=i;
@@ -418,7 +418,7 @@ static void readline(unsigned char *line)
       cont=FALSE;
       /* check whether a full line was read */
       if (strchr((char*)line,'\n')==NULL && !pc_eofsrc(inpf))
-        error(75);      /* line too long */
+        sc_error(75);      /* line too long */
       /* check if the next line must be concatenated to this line */
       if ((ptr=(unsigned char*)strchr((char*)line,'\n'))==NULL)
         ptr=(unsigned char*)strchr((char*)line,'\r');
@@ -528,7 +528,7 @@ static int stripcomment(unsigned char *line)
         line+=2;
       } else {
         if (*line=='/' && *(line+1)=='*')
-          error(216);   /* nested comment */
+          sc_error(216);   /* nested comment */
         #if !defined SC_LIGHT
           /* collect the comment characters in a string */
           if (icomment==2) {
@@ -586,7 +586,7 @@ static int stripcomment(unsigned char *line)
           while (*continuation<=' ' && *continuation!='\0')
             continuation++;             /* skip whitespace */
           if (*continuation!='/' || *(continuation+1)!='/') {
-            error(49);    /* invalid line continuation */
+            sc_error(49);    /* invalid line continuation */
             break;
           }
         }
@@ -824,7 +824,7 @@ static int ftoi(cell *val,const unsigned char *curptr)
       dbase /= 10L;
       dnum += (*ptr-'0')*dbase;
       if (dbase==0L && sc_rationaltag && rational_digits>0 && !ignore) {
-        error(222);     /* number of digits exceeds rational number precision */
+        sc_error(222);     /* number of digits exceeds rational number precision */
         ignore=TRUE;
       } /* if */
     } /* if */
@@ -858,7 +858,7 @@ static int ftoi(cell *val,const unsigned char *curptr)
 
   /* decide how to store the number */
   if (sc_rationaltag==0) {
-    error(70);          /* rational number support was not enabled */
+    sc_error(70);          /* rational number support was not enabled */
     *val=0;
   } else if (rational_digits==0) {
     /* floating point */
@@ -956,7 +956,7 @@ static int preproc_expr(cell *val,int *tag)
    * index.
    */
   if (stgget(&index,&code_index)) {
-    error(57);                          /* unfinished expression */
+    sc_error(57);                          /* unfinished expression */
     stgdel(0,code_index);
     stgset(FALSE);
   } /* if */
@@ -1002,9 +1002,9 @@ static const unsigned char *getstring(unsigned char *dest,int max,const unsigned
     if (*line=='"')
       line++;           /* skip closing " */
     else
-      error(37);        /* invalid string */
+      sc_error(37);        /* invalid string */
   } else {
-    error(37);          /* invalid string */
+    sc_error(37);          /* invalid string */
   } /* if */
   return line;
 }
@@ -1087,7 +1087,7 @@ static int command(void)
     ret=CMD_IF;
     assert(iflevel>=0);
     if (iflevel>=sCOMP_STACK)
-      error(102,"Conditional compilation stack"); /* table overflow */
+      sc_error(102,"Conditional compilation stack"); /* table overflow */
     iflevel++;
     if (SKIPPING)
       break;                    /* break out of switch */
@@ -1102,15 +1102,15 @@ static int command(void)
     ret=CMD_IF;
     assert(iflevel>=0);
     if (iflevel==0) {
-      error(26,str_if);         /* no matching #if */
+      sc_error(26,str_if);         /* no matching #if */
       errorset(sRESET,0);
     } else {
       /* check for earlier #else */
       if ((ifstack[iflevel-1] & HANDLED_ELSE)==HANDLED_ELSE) {
         if (tok==tpELSEIF)
-          error(61);            /* #elseif directive may not follow an #else */
+          sc_error(61);            /* #elseif directive may not follow an #else */
         else
-          error(60);            /* multiple #else directives between #if ... #endif */
+          sc_error(60);            /* multiple #else directives between #if ... #endif */
         errorset(sRESET,0);
       } else {
         assert(iflevel>0);
@@ -1155,7 +1155,7 @@ static int command(void)
   case tpENDIF:
     ret=CMD_IF;
     if (iflevel==0){
-      error(26,str_if);         /* no matching "#if" */
+      sc_error(26,str_if);         /* no matching "#if" */
       errorset(sRESET,0);
     } else {
       clearassignments(1);
@@ -1179,7 +1179,7 @@ static int command(void)
         free(inpfname);
         inpfname=duplicatestring(pathname);
         if (inpfname==NULL)
-          error(103);           /* insufficient memory */
+          sc_error(103);           /* insufficient memory */
         insert_dbgfile(inpfname);
       } /* if */
     } /* if */
@@ -1188,7 +1188,7 @@ static int command(void)
   case tpLINE:
     if (!SKIPPING) {
       if (lex(&val,&str)!=tNUMBER)
-        error(8);               /* invalid/non-constant expression */
+        sc_error(8);               /* invalid/non-constant expression */
       fline=(int)val;
     } /* if */
     check_empty(lptr);
@@ -1199,7 +1199,7 @@ static int command(void)
         /* nothing */;          /* save start of expression */
       preproc_expr(&val,NULL);  /* get constant expression (or 0 on error) */
       if (!val)
-        error(110,str);         /* assertion failed */
+        sc_error(110,str);         /* assertion failed */
       check_empty(lptr);
     } /* if */
     break;
@@ -1223,7 +1223,7 @@ static int command(void)
             name[i]='\0';
           } /* if */
           if (!cp_set(name))
-            error(108);         /* codepage mapping file not found */
+            sc_error(108);         /* codepage mapping file not found */
         } else if (strcmp(str,"compress")==0) {
           preproc_expr(&val,NULL);
           sc_compress=(int)val; /* switch code packing on/off */
@@ -1234,7 +1234,7 @@ static int command(void)
             sc_ctrlchar=sc_ctrlchar_org;
           } else {
             if (lex(&val,&str)!=tNUMBER)
-              error(27);          /* invalid character constant */
+              sc_error(27);          /* invalid character constant */
             sc_ctrlchar=(char)val;
           } /* if */
         } else if (strcmp(str,"deprecated")==0) {
@@ -1249,7 +1249,7 @@ static int command(void)
             while (ptr>=pc_deprecate && *ptr<= ' ')
               *ptr--='\0';
           } else {
-            error(103); /* insufficient memory */
+            sc_error(103); /* insufficient memory */
           } /* if */
           lptr=(unsigned char*)strchr((char*)lptr,'\0'); /* skip to end (ignore "extra characters on line") */
         } else if (strcmp(str,"dynamic")==0) {
@@ -1294,7 +1294,7 @@ static int command(void)
           if (*lptr=='(') {
             preproc_expr(&digits,NULL);
             if (digits<=0 || digits>9) {
-              error(68);        /* invalid rational number precision */
+              sc_error(68);        /* invalid rational number precision */
               digits=0;
             } /* if */
             if (*lptr==')')
@@ -1307,7 +1307,7 @@ static int command(void)
             sc_rationaltag=i;
             rational_digits=(int)digits;
           } else {
-            error(69);          /* rational number format already set, can only be set once */
+            sc_error(69);          /* rational number format already set, can only be set once */
           } /* if */
         } else if (strcmp(str,"semicolon")==0) {
           preproc_expr(&val,NULL);
@@ -1338,7 +1338,7 @@ static int command(void)
             if (sym!=NULL) {
               pragma_unused(sym,unread,unwritten);
             } else {
-              error(17,name);     /* undefined symbol */
+              sc_error(17,name);     /* undefined symbol */
             } /* if */
             /* see if a comma follows the name */
             while (*lptr<=' ' && *lptr!='\0')
@@ -1365,7 +1365,7 @@ static int command(void)
             if (sym!=NULL) {
               sym->usage |= uNODESTRUCT;
             } else {
-              error(17,name);     /* undefined symbol */
+              sc_error(17,name);     /* undefined symbol */
             } /* if */
             /* see if a comma follows the name */
             while (*lptr<=' ' && *lptr!='\0')
@@ -1394,7 +1394,7 @@ static int command(void)
             } /* if */
           }
           if (!ok) {
-            error(207);         /* unknown #pragma */
+            sc_error(207);         /* unknown #pragma */
           } /* if */
         } else if (strcmp(str,"compat")==0) {
           symbol *sym;
@@ -1414,10 +1414,10 @@ static int command(void)
           name[i]='\0';
           parsesingleoption(name);
         } else {
-          error(207);           /* unknown #pragma */
+          sc_error(207);           /* unknown #pragma */
         } /* if */
       } else {
-        error(207);             /* unknown #pragma */
+        sc_error(207);             /* unknown #pragma */
       } /* if */
       check_empty(lptr);
     } /* if */
@@ -1465,7 +1465,7 @@ static int command(void)
           if (sym==NULL)
             sym=findglb(str,sSTATEVAR);
           if (sym==NULL || (sym->ident!=iFUNCTN && sym->ident!=iREFFUNC && (sym->usage & uDEFINE)==0)) {
-            error(17,str);        /* undefined symbol */
+            sc_error(17,str);        /* undefined symbol */
           } else {
             if (sym->ident==iFUNCTN || sym->ident==iREFFUNC) {
               if ((sym->usage & uNATIVE)!=0) {
@@ -1508,7 +1508,7 @@ static int command(void)
               break;
             } else {
               strcpy(s2+1, str);
-              error(1,sc_tokens[tSYMBOL-tFIRST],s2);
+              sc_error(1,sc_tokens[tSYMBOL-tFIRST],s2);
               break;
             } /* if */
           } /* if */
@@ -1516,7 +1516,7 @@ static int command(void)
             sprintf(s2,"%c",(char)tok);
           else
             strcpy(s2,sc_tokens[tok-tFIRST]);
-          error(1,sc_tokens[tSYMBOL-tFIRST],s2);
+          sc_error(1,sc_tokens[tSYMBOL-tFIRST],s2);
           break;
         } /* case */
         } /* switch */
@@ -1549,13 +1549,13 @@ static int command(void)
       end=lptr;
       /* check pattern to match */
       if (!alpha(*start)) {
-        error(74);      /* pattern must start with an alphabetic character */
+        sc_error(74);      /* pattern must start with an alphabetic character */
         break;
       } /* if */
       /* store matched pattern */
       pattern=(char*)malloc(count+1);
       if (pattern==NULL)
-        error(103);     /* insufficient memory */
+        sc_error(103);     /* insufficient memory */
       lptr=start;
       count=0;
       while (lptr!=end) {
@@ -1589,7 +1589,7 @@ static int command(void)
       /* store matched substitution */
       substitution=(char*)malloc(count+1);  /* +1 for '\0' */
       if (substitution==NULL)
-        error(103);     /* insufficient memory */
+        sc_error(103);     /* insufficient memory */
       lptr=start;
       count=0;
       while (lptr!=end) {
@@ -1604,7 +1604,7 @@ static int command(void)
       assert(prefixlen>0);
       if ((def=find_subst(pattern,prefixlen))!=NULL) {
         if (strcmp(def->first,pattern)!=0 || strcmp(def->second,substitution)!=0)
-          error(201,pattern);   /* redefinition of macro (non-identical) */
+          sc_error(201,pattern);   /* redefinition of macro (non-identical) */
         delete_subst(pattern,prefixlen);
       } /* if */
       /* add the pattern/substitution pair to the list */
@@ -1628,9 +1628,9 @@ static int command(void)
           } /* if */
         } /* if */
         if (!ret)
-          error(17,str);        /* undefined symbol */
+          sc_error(17,str);        /* undefined symbol */
       } else {
-        error(20,str);          /* invalid symbol name */
+        sc_error(20,str);          /* invalid symbol name */
       } /* if */
       check_empty(lptr);
     } /* if */
@@ -1648,18 +1648,18 @@ static int command(void)
         while (ptr >= usermsg && *ptr<=' ')
           *ptr--='\0';
         if (tok==tpERROR)
-          error(111,usermsg); /* user error */
+          sc_error(111,usermsg); /* user error */
         else
-          error(237,usermsg); /* user warning */
+          sc_error(237,usermsg); /* user warning */
         free(usermsg);
       } else {
-        error(103); /* insufficient memory */
+        sc_error(103); /* insufficient memory */
       } /* if */
     } /* if */
     break;
   default:
     if (!SKIPPING) {
-      error(31);    /* unknown compiler directive */
+      sc_error(31);    /* unknown compiler directive */
       ret=CMD_NONE; /* process as normal line */
     }
     litidx=0;       /* this directive was added to the literal queue - reset it */
@@ -1827,7 +1827,7 @@ static int substpattern(unsigned char *line,size_t buffersize,char *pattern,char
         len=(int)(e-s);
         args[arg]=(unsigned char*)malloc(len+1);
         if (args[arg]==NULL)
-          error(103); /* insufficient memory */
+          sc_error(103); /* insufficient memory */
         strlcpy((char*)args[arg],(char*)s,len+1);
         /* character behind the pattern was matched too */
         if (*e==*p) {
@@ -1896,7 +1896,7 @@ static int substpattern(unsigned char *line,size_t buffersize,char *pattern,char
     } /* for */
     /* check length of the string after substitution */
     if (strlen((char*)line) + len - (int)(s-line) > buffersize) {
-      error(75);      /* line too long */
+      sc_error(75);      /* line too long */
     } else {
       /* substitute pattern */
       instring=0;
@@ -1909,7 +1909,7 @@ static int substpattern(unsigned char *line,size_t buffersize,char *pattern,char
             strins((char*)s,(char*)args[arg],strlen((char*)args[arg]));
             s+=strlen((char*)args[arg]);
           } else {
-            error(236); /* parameter does not exist, incorrect #define pattern */
+            sc_error(236); /* parameter does not exist, incorrect #define pattern */
             strins((char*)s,(char*)e,2);
             s+=2;
           } /* if */
@@ -2157,7 +2157,7 @@ static const unsigned char *unpackedstring(const unsigned char *lptr,int *flags)
                  *lptr==':' || *lptr=='\r' || *lptr=='\n') {
         break;
       } else if (*lptr!=' ' && *lptr!='\t') {
-        error(1,"-string end-","-identifier-");
+        sc_error(1,"-string end-","-identifier-");
         break;
       }
       lptr++;
@@ -2257,7 +2257,7 @@ static const unsigned char *packedstring(const unsigned char *lptr,int *flags)
                  *lptr==':' || *lptr=='\r' || *lptr=='\n') {
         break;
       } else if (*lptr!=' ' && *lptr!='\t') {
-        error(1,"-string end-","-identifier-");
+        sc_error(1,"-string end-","-identifier-");
         break;
       }
       lptr++;
@@ -2303,7 +2303,7 @@ static const unsigned char *packedstring(const unsigned char *lptr,int *flags)
     }
     c=litchar(&lptr,*flags);     /* litchar() alters "lptr" */
     if (c>=(ucell)(1 << sCHARBITS))
-      error(43);                /* character constant exceeds range */
+      sc_error(43);                /* character constant exceeds range */
     val |= (c << 8*i);
     if (i==0) {
       litadd(val);
@@ -2493,7 +2493,7 @@ SC_FUNC int lex(cell *lexvalue,char **lexsym)
     } /* while */
     _lexstr[i]='\0';
     if (toolong)
-      error(200,_lexstr,sNAMEMAX);  /* symbol too long, truncated to sNAMEMAX chars */
+      sc_error(200,_lexstr,sNAMEMAX);  /* symbol too long, truncated to sNAMEMAX chars */
     if (_lexstr[0]==PUBLIC_CHAR && _lexstr[1]=='\0') {
       _lextok=PUBLIC_CHAR;  /* '@' all alone is not a symbol, it is an operator */
     } else if (_lexstr[0]=='_' && _lexstr[1]=='\0') {
@@ -2508,7 +2508,7 @@ SC_FUNC int lex(cell *lexvalue,char **lexsym)
          * exists), but tags are not allowed right now, so it is probably an
          * error
          */
-        error(220);
+        sc_error(220);
       } /* if */
     } /* if */
   } else if (*lptr=='\"' || *lptr=='#' || (*lptr==sc_ctrlchar && (*(lptr+1)=='\"' || *(lptr+1)=='#')))
@@ -2525,7 +2525,7 @@ SC_FUNC int lex(cell *lexvalue,char **lexsym)
     if (*lptr=='\"')
       lptr+=1;          /* skip final quote */
     else if (!(stringflags & STRINGIZE))
-      error(37);        /* invalid (non-terminated) string */
+      sc_error(37);        /* invalid (non-terminated) string */
   } else if ((*lptr=='!' && (*(lptr+1)=='\"' || *(lptr+1)=='#'))
              || (*lptr=='!' && *(lptr+1)==sc_ctrlchar && (*(lptr+2)=='\"'  || *(lptr+2)=='#'))
              || (*lptr==sc_ctrlchar && *(lptr+1)=='!' && (*(lptr+2)=='\"'  || *(lptr+2)=='#')))
@@ -2552,7 +2552,7 @@ SC_FUNC int lex(cell *lexvalue,char **lexsym)
     if (*lptr=='\"')
       lptr+=1;          /* skip final quote */
     else if (!(stringflags & STRINGIZE))
-      error(37);        /* invalid (non-terminated) string */
+      sc_error(37);        /* invalid (non-terminated) string */
   } else if (*lptr=='\'') {             /* character literal */
     lptr+=1;            /* skip quote */
     _lextok=tNUMBER;
@@ -2560,7 +2560,7 @@ SC_FUNC int lex(cell *lexvalue,char **lexsym)
     if (*lptr=='\'')
       lptr+=1;          /* skip final quote */
     else
-      error(27);        /* invalid character constant (must be one character) */
+      sc_error(27);        /* invalid character constant (must be one character) */
   } else if (*lptr==';') {      /* semicolon resets "error" flag */
     _lextok=';';
     lptr+=1;
@@ -2643,14 +2643,14 @@ static void rectok(char *tokptr,int whitespace)
   if (pc_recstr==NULL) {
     pc_recstr=(char *)malloc((toklen+1)*sizeof(char));
     if (pc_recstr==NULL)
-      error(103);       /* insufficient memory */
+      sc_error(103);       /* insufficient memory */
     memcpy(pc_recstr,tokptr,toklen*sizeof(char));
     pc_recstr[toklen]='\0';
   } else {
     int oldlen=strlen(pc_recstr);
     char *newresctr=realloc(pc_recstr,(oldlen+(whitespace ? 1 : 0)+toklen+1)*sizeof(char));
     if (newresctr==NULL)
-      error(103);       /* insufficient memory */
+      sc_error(103);       /* insufficient memory */
     pc_recstr=newresctr;
     if (whitespace)
       pc_recstr[oldlen]=' ';
@@ -2795,7 +2795,7 @@ SC_FUNC int needtoken(int token)
       sprintf(s2,"%c",(char)_lextok);
     else
       strcpy(s2,sc_tokens[_lextok-tFIRST]);
-    error(1,s1,s2);     /* expected ..., but found ... */
+    sc_error(1,s1,s2);     /* expected ..., but found ... */
     return FALSE;
   } /* if */
 }
@@ -2843,7 +2843,7 @@ static void chk_grow_litq(void)
     litgrow=litmax-litgrow;
     p=(cell *)realloc(litq,litmax*sizeof(cell));
     if (p==NULL)
-      error(102,"literal table");   /* literal table overflow (fatal error) */
+      sc_error(102,"literal table");   /* literal table overflow (fatal error) */
     litq=p;
   } /* if */
 }
@@ -2979,7 +2979,7 @@ static cell litchar(const unsigned char **lptr,int flags)
           c=*cptr;
           cptr+=1;
         } else {
-          error(27);    /* invalid character constant - only valid in stringize */
+          sc_error(27);    /* invalid character constant - only valid in stringize */
         }
         break;
       default:
@@ -2990,7 +2990,7 @@ static cell litchar(const unsigned char **lptr,int flags)
           if (*cptr==';')
             cptr++;     /* swallow a trailing ';' */
         } else {
-          error(27);    /* invalid character constant */
+          sc_error(27);    /* invalid character constant */
         } /* if */
       } /* switch */
     } /* if */
@@ -3157,7 +3157,7 @@ static void symbol_cache_add(symbol *sym)
 
   if (pcache_sym==NULL) {
     if (hashtable_insert(&symbol_cache_ht,key,&sym)==0)
-      error(103);       /* insufficient memory */
+      sc_error(103);       /* insufficient memory */
     return;
   } /* if */
   cache_sym=*pcache_sym;
@@ -3209,7 +3209,7 @@ static symbol *add_symbol(symbol *root,symbol *entry,int sort)
       root=root->next;
 
   if ((newsym=(symbol *)malloc(sizeof(symbol)))==NULL)
-    error(103);
+    sc_error(103);
   memcpy(newsym,entry,sizeof(symbol));
   newsym->next=root->next;
   root->next=newsym;
@@ -3303,11 +3303,11 @@ SC_FUNC void delete_symbols(symbol *root,int level,int delete_labels,int delete_
       if (sym->vclass==sLOCAL) {
         if ((sym->usage & (uREAD | uWRITTEN | uASSIGNED))==(uREAD | uWRITTEN | uASSIGNED)) {
           errorset(sSETPOS,sym->lnumber);
-          error(204,sym->name);   /* symbol is assigned a value that is never used */
+          sc_error(204,sym->name);   /* symbol is assigned a value that is never used */
           errorset(sSETPOS,-1);
         } else if ((sym->usage & (uREAD | uWRITTEN | uMODIFIED))==(uREAD | uWRITTEN | uMODIFIED)) {
           errorset(sSETPOS,sym->lnumber);
-          error(252,sym->name);   /* symbol has its value modified but never used */
+          sc_error(252,sym->name);   /* symbol has its value modified but never used */
           errorset(sSETPOS,-1);
         } /* if */
       } /* if */
@@ -3563,7 +3563,7 @@ SC_FUNC void memoizeassignments(int fromlevel,symstate **assignments)
       return;
     *assignments=(symstate *)calloc((size_t)num,sizeof(symstate));
     if (*assignments==NULL)
-      error(103); /* insufficient memory */
+      sc_error(103); /* insufficient memory */
   } /* if */
 
   sym=&loctab;
@@ -3712,7 +3712,7 @@ SC_FUNC symbol *addsym(const char *name,cell addr,int ident,int vclass,int tag,i
 
   /* create an empty referrer list */
   if ((refer=(symbol**)malloc(sizeof(symbol*)))==NULL)
-    error(103);         /* insufficient memory */
+    sc_error(103);         /* insufficient memory */
   *refer=NULL;
 
   /* first fill in the entry */

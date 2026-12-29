@@ -416,7 +416,7 @@ SC_FUNC int scan_utf8(FILE *fp,const char *filename)
     if (bom_found) {
       unsigned char bom[3];
       if (!utf8)
-        error(77,filename);     /* malformed UTF-8 encoding */
+        sc_error(77,filename);     /* malformed UTF-8 encoding */
       pc_readsrc(fp,bom,3);
       assert(bom[0]==0xef && bom[1]==0xbb && bom[2]==0xbf);
     } /* if */

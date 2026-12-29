@@ -164,7 +164,7 @@ static char *fatalmsg[] = {
 
 /* The ordinary error range (001-099) is full and 100-111 are fatal
  * errors, so the hooking errors that came later live in the unused
- * 112-199 range. They are ordinary, non-fatal errors; error() below
+ * 112-199 range. They are ordinary, non-fatal errors; sc_error() below
  * treats them exactly like the 001-099 range.
  */
 static char *hookerrmsg[] = {
@@ -249,9 +249,14 @@ static int errstart;    /* line number at which the instruction started */
 static int errline;     /* forced line number for the error message */
 static int errwarn;
 
-/*  error
+/*  sc_error
  *
- *  Outputs an error message (note: msg is passed optionally).
+ *  Outputs an error message (note: msg is passed optionally). The
+ *  function is deliberately not called "error": that name belongs to
+ *  the C library on glibc/Bionic (error(status,errnum,format,...)),
+ *  and on platforms where the library symbol wins the lookup every
+ *  diagnostic came out as "pawncc: <detail>: Unknown error <garbage>"
+ *  and the process exited with the error number as its status.
  *  If an error is found, the variable "errflag" is set and subsequent
  *  errors are ignored until lex() finds a semicolon or a keyword
  *  (lex() resets "errflag" in that case).
@@ -261,7 +266,7 @@ static int errwarn;
  *                     fcurrent   (referred to only)
  *                     errflag    (altered)
  */
-SC_FUNC int error(long number,...)
+SC_FUNC int sc_error(long number,...)
 {
   static char *prefix[3]={ "error", "fatal error", "warning" };
   static int lastline,errorcount;
@@ -385,7 +390,7 @@ SC_FUNC int error(long number,...)
   if (number<200 || errwarn)
     errorcount++;
   if (errorcount>=3)
-    error(107);         /* too many error/warning messages on one line */
+    sc_error(107);         /* too many error/warning messages on one line */
 
   return 0;
 }
@@ -458,7 +463,7 @@ void pc_pushwarnings(void)
   void *p;
   p=calloc(sizeof(struct s_warnstack),1);
   if (p==NULL)
-    error(103); /* insufficient memory */
+    sc_error(103); /* insufficient memory */
   memmove(p,&warnstack,sizeof(struct s_warnstack));
   warnstack.next=p;
 }
@@ -470,7 +475,7 @@ void pc_popwarnings(void)
 {
   void *p;
   if (warnstack.next==NULL) {
-    error(26,"#pragma warning push");   /* no matching "#pragma warning push" */
+    sc_error(26,"#pragma warning push");   /* no matching "#pragma warning push" */
     return;                             /* nothing to do */
   } /* if */
   p=warnstack.next;
@@ -487,7 +492,7 @@ SC_FUNC void warnstack_cleanup(void)
 {
   struct s_warnstack *cur,*next;
   if (warnstack.next!=NULL)
-    error(1,"#pragma warning pop","-end of file-");
+    sc_error(1,"#pragma warning pop","-end of file-");
   for (cur=warnstack.next; cur!=NULL; cur=next) {
     next=cur->next;
     free(cur);
@@ -728,7 +733,7 @@ SC_FUNC int error_suggest(int number,const char *name,const char *name2,int type
       closest_name=closest_sym->name;
       if ((subtype & esfVARIABLE)!=0 && closest_sym->states!=NULL && strcmp(closest_name,name)==0) {
         assert(number==17); /* undefined symbol */
-        error(makelong(number,2),name);
+        sc_error(makelong(number,2),name);
         return 0;
       } /* if */
     } /* if */
@@ -758,11 +763,11 @@ SC_FUNC int error_suggest(int number,const char *name,const char *name2,int type
   } /* if */
 
   if (closest_name==NULL) {
-    error(number,name,name2);
+    sc_error(number,name,name2);
   } else if (name2!=NULL) {
-    error(makelong(number,1),name,name2,closest_name);
+    sc_error(makelong(number,1),name,name2,closest_name);
   } else {
-    error(makelong(number,1),name,closest_name);
+    sc_error(makelong(number,1),name,closest_name);
   } /* if */
   return 0;
 }

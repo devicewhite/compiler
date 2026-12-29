@@ -183,7 +183,7 @@ SC_FUNC void state_buildlist(int **list,int *listsize,int *count,int stateid)
     *listsize+=4;
     newlist=(int*)realloc(*list,*listsize*sizeof(int));
     if (newlist==NULL)
-      error(103);               /* insufficient memory */
+      sc_error(103);               /* insufficient memory */
     *list=newlist;
   } /* if */
 
@@ -240,10 +240,10 @@ SC_FUNC int state_addlist(int *list,int count,int fsa)
   ptr=state_findlist(list,count,fsa,&last);
   if (ptr==NULL) {
     if ((ptr=(statelist*)malloc(sizeof(statelist)))==NULL)
-      error(103);       /* insufficient memory */
+      sc_error(103);       /* insufficient memory */
     if ((ptr->states=(int*)malloc(count*sizeof(int)))==NULL) {
       free(ptr);
-      error(103);       /* insufficient memory */
+      sc_error(103);       /* insufficient memory */
     } /* if */
     memcpy(ptr->states,list,count*sizeof(int));
     ptr->numstates=count;
@@ -355,9 +355,9 @@ SC_FUNC void state_conflict(symbol *root)
         ptgt=state_getlist_ptr(tgtptr->index);
         assert(ptgt!=NULL);
         if (psrc->fsa!=ptgt->fsa && strcmp(sym->name,uENTRYFUNC)!=0)
-          error(83,sym->name);  /* this function is part of another machine */
+          sc_error(83,sym->name);  /* this function is part of another machine */
         if (checkconflict(psrc,ptgt))
-          error(84,sym->name);  /* state conflict */
+          sc_error(84,sym->name);  /* state conflict */
       } /* for (tgtptr) */
     } /* for (srcptr) */
   } /* for (sym) */

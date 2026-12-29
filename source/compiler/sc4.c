@@ -157,7 +157,7 @@ SC_FUNC void writeleader(symbol *root)
             } /* if */
           } /* for */
           if (stlist==NULL && strtol(lbl_default,NULL,16)==lbl_nostate)
-            error(230,state->name,sym->name);  /* unimplemented state, no fallback */
+            sc_error(230,state->name,sym->name);  /* unimplemented state, no fallback */
         } /* if (state belongs to automaton of function) */
       } /* for (state) */
       stgwrite("\n");

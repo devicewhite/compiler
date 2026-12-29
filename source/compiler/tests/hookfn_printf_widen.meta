@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+hookfn_printf_widen.pwn(7) : error 097: hook signature for "printf" does not match the target (variadic parameter 2 differs)
+  """
+}

@@ -879,7 +879,10 @@ SC_FUNC void outval(cell val,int newline);
 SC_FUNC void outinstr(const char *name,emit_outval params[],int numparams);
 
 /* function prototypes in SC5.C */
-SC_FUNC int error(long number,...);
+/* sc_error(), not error(): the plain name collides with the C
+ * library error() on glibc/Bionic, which can win the symbol lookup
+ * and turn every diagnostic into garbage (see sc5.c). */
+SC_FUNC int sc_error(long number,...);
 SC_FUNC void errorset(int code,int line);
 SC_FUNC void warnstack_init(void);
 SC_FUNC void warnstack_cleanup(void);

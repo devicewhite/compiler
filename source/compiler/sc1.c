@@ -367,7 +367,7 @@ static void *hook_alloc(size_t size)
 {
   void *ptr=malloc(size);
   if(ptr==NULL)
-    error(103);             /* insufficient memory */
+    sc_error(103);             /* insufficient memory */
   return ptr;
 }
 
@@ -466,7 +466,7 @@ SC_FUNC symbol *hook_resolve(const char *name,symbol *sym)
     return sym;
   if(entry->owner[0]=='\0') {
     if(chain!=NULL && chain->valid)
-      error(114,chain->written);  /* no next link or public definition */
+      sc_error(114,chain->written);  /* no next link or public definition */
     if(sym!=NULL)
       return sym;
     return (chain!=NULL) ? findglb(chain->dispatcher,sGLOBAL) : sym;
@@ -538,7 +538,7 @@ static void hookcb_add_name(char (**names)[sNAMEMAX+1],int *count,int *cap,
     char (*grown)[sNAMEMAX+1]=(char(*)[sNAMEMAX+1])
       realloc(*names,(size_t)newcap*sizeof((*names)[0]));
     if(grown==NULL)
-      error(103);           /* insufficient memory */
+      sc_error(103);           /* insufficient memory */
     *names=grown;
     *cap=newcap;
   } /* if */
@@ -660,7 +660,7 @@ static int hook_resolve_define(const char *target,char *effective,
     strcpy(effective,def->second);
   } /* for */
   errorset(sSETPOS,hookline);
-  error(112,target,target); /* define is not a simple rename */
+  sc_error(112,target,target); /* define is not a simple rename */
   errorset(sSETPOS,-1);
   strcpy(effective,target);
   return FALSE;
@@ -724,7 +724,7 @@ static int hook_make_name(char *dest,const char *target)
   number=hook_next_number();
   needed=snprintf(dest,sNAMEMAX+1,"%s%d_%s",prefix,number,target);
   if(needed>sNAMEMAX) {
-    error(95,target);       /* generated hook name is too long */
+    sc_error(95,target);       /* generated hook name is too long */
     return FALSE;
   } /* if */
   return TRUE;
@@ -757,6 +757,30 @@ static int hook_tags_match(arginfo *a,arginfo *b)
     for(j=0; j<b->numtags && b->tags[j]!=a->tags[i]; j++)
       /* nothing */;
     if(j>=b->numtags)
+      return FALSE;
+  } /* for */
+  return TRUE;
+}
+
+/* The variadic tag list is an allowlist for the extra arguments, so
+ * a hook may narrow it but never widen it: every tag the hook
+ * accepts must be one the target accepts, because the extras are
+ * forwarded to the target (explicitly or through "__args__", whose
+ * own check compares the caller's list against the callee's). The
+ * reverse is safe and useful in practice: the console "printf" is
+ * declared "{Float,Fixed,_}:..." while SA-MP/open.mp code hooks it
+ * as "{Float,_}:...", and rejecting that only forces the hook to
+ * name a tag it never uses. Callers below the hook are checked
+ * against the hook's narrower list, so nothing the target would
+ * reject can slip through.
+ */
+static int hook_variadic_tags_match(arginfo *target,arginfo *hook)
+{
+  int i,j;
+  for(i=0; i<hook->numtags; i++) {
+    for(j=0; j<target->numtags && target->tags[j]!=hook->tags[i]; j++)
+      /* nothing */;
+    if(j>=target->numtags)
       return FALSE;
   } /* for */
   return TRUE;
@@ -817,7 +841,9 @@ static int hook_defaults_match(symbol *target,arginfo *a,
 /* One parameter of the hook against the corresponding parameter of
  * the target. The parameter name is deliberately ignored: only the
  * kind (value, reference, array or variadic), constness, tags,
- * array dimensions and default value must agree. This mirrors
+ * array dimensions and default value must agree; the one exception
+ * is the variadic tag list, which the hook may narrow (see
+ * hook_variadic_tags_match()). This mirrors
  * argcompare(), which cannot be reused here because it also
  * compares names and is lenient about extra arguments.
  */
@@ -829,7 +855,10 @@ static int hook_arg_match(symbol *target,arginfo *a,
     return FALSE;
   if((a->usage & uCONST)!=(b->usage & uCONST))
     return FALSE;
-  if(!hook_tags_match(a,b))
+  if(a->ident==iVARARGS) {
+    if(!hook_variadic_tags_match(a,b))
+      return FALSE;
+  } else if(!hook_tags_match(a,b))
     return FALSE;
   if(a->numdim!=b->numdim)
     return FALSE;
@@ -984,7 +1013,7 @@ static void hook_validate_signature(const char *target,symbol *reference,
   } /* if */
   if(detail[0]!='\0') {
     errorset(sSETPOS,hookline);
-    error(97,target,detail);
+    sc_error(97,target,detail);
     errorset(sSETPOS,-1);
     return;
   } /* if */
@@ -1000,7 +1029,7 @@ static void hook_validate_signature(const char *target,symbol *reference,
     strcpy(detail,"array return dimensions differ");
   if(detail[0]!='\0') {
     errorset(sSETPOS,hookline);
-    error(98,target,detail);
+    sc_error(98,target,detail);
     errorset(sSETPOS,-1);
   } /* if */
 }
@@ -1026,7 +1055,7 @@ static void hook_validate(const char *target,const char *previous,
    */
   if(hook_is_callback(original) || hook_is_callback(prev)) {
     errorset(sSETPOS,hookline);
-    error(99,target);       /* callback: use "hookcb", not "hookfn" */
+    sc_error(99,target);       /* callback: use "hookcb", not "hookfn" */
     errorset(sSETPOS,-1);
     return;
   } /* if */
@@ -1052,7 +1081,7 @@ static int hook_prepare_generated(char *generated,const char *target,
   *existing=findglb(generated,sGLOBAL);
   if(*existing==NULL || ((*existing)->flags & flagHOOKGEN)!=0)
     return FALSE;
-  error(96,target);         /* generated hook name collides */
+  sc_error(96,target);         /* generated hook name collides */
   while(*existing!=NULL && ((*existing)->flags & flagHOOKGEN)==0
         && strlen(generated)<sNAMEMAX) {
     strcat(generated,"_");
@@ -1096,7 +1125,7 @@ static void parse_hookfn(void)
      */
     lexpush();
     if(!newfunc("hookfn",0,FALSE,FALSE,FALSE)) {
-      error(10);            /* invalid function or declaration */
+      sc_error(10);            /* invalid function or declaration */
       lexclr(TRUE);
       litidx=0;
     } /* if */
@@ -1109,7 +1138,7 @@ static void parse_hookfn(void)
     tok=lex(&val,&str);
   } /* if */
   if(tok!=tSYMBOL) {
-    error(10);              /* invalid function or declaration */
+    sc_error(10);              /* invalid function or declaration */
     lexclr(TRUE);           /* drop the rest of the line */
     litidx=0;
     return;
@@ -1169,7 +1198,7 @@ static void parse_hookfn(void)
     validated=TRUE;
   } /* if */
   if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
-    error(10);              /* invalid function or declaration */
+    sc_error(10);              /* invalid function or declaration */
     lexclr(TRUE);           /* drop the rest of the line */
     litidx=0;
     return;
@@ -1238,7 +1267,7 @@ static void hookcb_make_substitute(hookcbchain *chain)
      * stored and replayed at the first hook there.
      */
     chain->pending_error=95;
-    error(95,chain->written); /* generated hook name too long */
+    sc_error(95,chain->written); /* generated hook name too long */
     snprintf(chain->substitute,sizeof chain->substitute,
              "Substitute_%s",chain->written);
     chain->substitute[sNAMEMAX]='\0';
@@ -1269,7 +1298,7 @@ static hookcbchain *hookcb_get_chain(const char *target,
 
   if(by_target!=NULL && by_effective!=NULL && by_target!=by_effective) {
     errorset(sSETPOS,hookline);
-    error(115,target,"the name was renamed between two callbacks");
+    sc_error(115,target,"the name was renamed between two callbacks");
     errorset(sSETPOS,-1);
     by_target->valid=FALSE;
     return by_target;
@@ -1288,7 +1317,7 @@ static hookcbchain *hookcb_get_chain(const char *target,
         chain->pending_error=113;
         strcpy(chain->pending_detail,hookcb_ineligible_reason(effsym));
         errorset(sSETPOS,hookline);
-        error(113,target,chain->pending_detail);
+        sc_error(113,target,chain->pending_detail);
         errorset(sSETPOS,-1);
         chain->valid=FALSE;
       } /* if */
@@ -1365,7 +1394,7 @@ static void parse_hookcb(void)
      */
     lexpush();
     if(!newfunc("hookcb",0,FALSE,FALSE,FALSE)) {
-      error(10);            /* invalid function or declaration */
+      sc_error(10);            /* invalid function or declaration */
       lexclr(TRUE);
       litidx=0;
     } /* if */
@@ -1378,7 +1407,7 @@ static void parse_hookcb(void)
     tok=lex(&val,&str);
   } /* if */
   if(tok!=tSYMBOL) {
-    error(10);              /* invalid function or declaration */
+    sc_error(10);              /* invalid function or declaration */
     lexclr(TRUE);           /* drop the rest of the line */
     litidx=0;
     return;
@@ -1408,9 +1437,9 @@ static void parse_hookcb(void)
      */
     errorset(sSETPOS,hookline);
     if(chain->pending_error==113)
-      error(113,target,chain->pending_detail);
+      sc_error(113,target,chain->pending_detail);
     else
-      error(chain->pending_error,target);
+      sc_error(chain->pending_error,target);
     errorset(sSETPOS,-1);
     chain->pending_error=0;
   } else if(chain->linkcount==0 && chain->seen_links==0) {
@@ -1420,7 +1449,7 @@ static void parse_hookcb(void)
       chain->pending_error=113;
       strcpy(chain->pending_detail,reason);
       errorset(sSETPOS,hookline);
-      error(113,target,reason);
+      sc_error(113,target,reason);
       errorset(sSETPOS,-1);
       chain->valid=FALSE;
     } /* if */
@@ -1502,7 +1531,7 @@ static void parse_hookcb(void)
   hookcb_set_owners(chain,next);
   if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
     hookcb_restore_owners(chain);
-    error(10);              /* invalid function or declaration */
+    sc_error(10);              /* invalid function or declaration */
     lexclr(TRUE);           /* drop the rest of the line */
     litidx=0;
     return;
@@ -1517,7 +1546,7 @@ static void parse_hookcb(void)
        * exist; say so on the hook's own line.
        */
       errorset(sSETPOS,hookline);
-      error(116,target);
+      sc_error(116,target);
       errorset(sSETPOS,-1);
       chain->valid=FALSE;
     } /* if */
@@ -1575,11 +1604,11 @@ static int hookcb_parse_substitute(hookcbchain *chain,const char *name,
     strcpy(generated,chain->substitute);
     strcat(generated,"_");
     hook_register_generated(generated,chain->written);
-    error(115,chain->written,"the callback is already defined");
+    sc_error(115,chain->written,"the callback is already defined");
     chain->valid=FALSE;
     hookcb_restore_owners(chain);
     if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
-      error(10);            /* invalid function or declaration */
+      sc_error(10);            /* invalid function or declaration */
       lexclr(TRUE);
       litidx=0;
     } /* if */
@@ -1612,7 +1641,7 @@ static int hookcb_parse_substitute(hookcbchain *chain,const char *name,
   hook_set_owner(name,chain->dispatcher);
   if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
     hookcb_restore_owners(chain);
-    error(10);              /* invalid function or declaration */
+    sc_error(10);              /* invalid function or declaration */
     lexclr(TRUE);
     litidx=0;
     return TRUE;
@@ -1666,7 +1695,7 @@ static void hookcb_finish(void)
        * silently replace the user's function.
        */
       errorset(sSETPOS,chain->first_line);
-      error(115,chain->written,
+      sc_error(115,chain->written,
             "the callback name is already defined by another function");
       errorset(sSETPOS,-1);
       chain->valid=FALSE;
@@ -2012,19 +2041,19 @@ int pc_compile(int argc, char *argv[])
   lexinit();
 
   /* make sure that we clean up on a fatal error; do this before the first
-   * call to error(). */
+   * call to sc_error(). */
   if ((jmpcode=setjmp(errbuf))!=0)
     goto cleanup;
 
   /* allocate memory for fixed tables */
   inpfname=(char*)malloc(_MAX_PATH);
   if (inpfname==NULL)
-    error(103);         /* insufficient memory */
+    sc_error(103);         /* insufficient memory */
   litq=(cell*)malloc(litmax*sizeof(cell));
   if (litq==NULL)
-    error(103);         /* insufficient memory */
+    sc_error(103);         /* insufficient memory */
 
-  /* inptfname may be used in error(), fill it with zeros */
+  /* inptfname may be used in sc_error(), fill it with zeros */
   memset(inpfname,0,_MAX_PATH);
 
   setopt(argc,argv,outfname,errfname,incfname,codepage);
@@ -2050,7 +2079,7 @@ int pc_compile(int argc, char *argv[])
   lcl_tabsize=sc_tabsize;
   #if !defined NO_CODEPAGE
     if (!cp_set(codepage))      /* set codepage */
-      error(108);               /* codepage mapping file not found */
+      sc_error(108);               /* codepage mapping file not found */
   #endif
   /* optionally create a temporary input file that is a collection of all
    * input files
@@ -2067,7 +2096,7 @@ int pc_compile(int argc, char *argv[])
       fsrc=(FILE*)pc_opensrc(sname);
       if (fsrc==NULL) {
         strcpy(inpfname,sname); /* avoid invalid filename */
-        error(100,sname);
+        sc_error(100,sname);
       } /* if */
       pc_writesrc(ftmp,(unsigned char*)"#file \"");
       pc_writesrc(ftmp,(unsigned char*)sname);
@@ -2085,18 +2114,18 @@ int pc_compile(int argc, char *argv[])
   } /* if */
   inpf_org=(FILE*)pc_opensrc(inpfname);
   if (inpf_org==NULL)
-    error(100,inpfname);
+    sc_error(100,inpfname);
   freading=TRUE;
   outf=(FILE*)pc_openasm(outfname); /* first write to assembler file (may be temporary) */
   if (outf==NULL)
-    error(101,outfname);
+    sc_error(101,outfname);
   /* immediately open the binary file, for other programs to check */
   if (sc_asmfile || sc_listing) {
     binf=NULL;
   } else {
     binf=(FILE*)pc_openbin(binfname);
     if (binf==NULL)
-      error(101,binfname);
+      sc_error(101,binfname);
   } /* if */
   setconstants();               /* set predefined constants and tagnames */
   for (i=0; i<skipinput; i++)   /* skip lines in the input file */
@@ -2135,7 +2164,7 @@ int pc_compile(int argc, char *argv[])
         plungefile(incfname,FALSE,TRUE);    /* parse "default.inc" */
       } else {
         if (!plungequalifiedfile(incfname,1)) /* parse "prefix" include file */
-          error(100,incfname);          /* cannot read from ... (fatal error) */
+          sc_error(100,incfname);          /* cannot read from ... (fatal error) */
       } /* if */
     } /* if */
     warnstack_init();
@@ -2247,7 +2276,7 @@ int pc_compile(int argc, char *argv[])
   entry=testsymbols(&glbtab,0,TRUE,FALSE);  /* test for unused or undefined
                                              * functions and variables */
   if (!entry)
-    error(13);                  /* no entry point (no public functions) */
+    sc_error(13);                  /* no entry point (no public functions) */
 
 cleanup:
   if (inpf!=NULL) {             /* main source file is not closed, do it now */
@@ -2301,7 +2330,7 @@ cleanup:
         pc_printf("Total requirements:%8ld bytes\n", (long)hdrsize+(long)code_idx+(long)glb_declared*sizeof(cell)+(long)pc_stksize*sizeof(cell));
       } /* if */
       if (flag_exceed)
-        error(106,pc_amxlimit+pc_amxram); /* this causes a jump back to label "cleanup" */
+        sc_error(106,pc_amxlimit+pc_amxram); /* this causes a jump back to label "cleanup" */
     } /* if */
   #endif
 
@@ -2815,7 +2844,7 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
       i=(int)(ptr-argv[arg]);
       if (i>sNAMEMAX) {
         i=sNAMEMAX;
-        error(200,argv[arg],sNAMEMAX);  /* symbol too long, truncated to sNAMEMAX chars */
+        sc_error(200,argv[arg],sNAMEMAX);  /* symbol too long, truncated to sNAMEMAX chars */
       } /* if */
       strlcpy(str,argv[arg],i+1);       /* str holds symbol name */
       i=atoi(ptr+1);
@@ -2860,7 +2889,7 @@ void parsesingleoption(char *argv)
   parseoptions(2, args, NULL, NULL, NULL, codepage);
   /* need explicit support for codepages */
   if (codepage[0] && !cp_set(codepage))
-    error(108);         /* codepage mapping file not found */
+    sc_error(108);         /* codepage mapping file not found */
 }
 
 #if !defined SC_LIGHT
@@ -2874,24 +2903,24 @@ static void parserespf(char *filename,char *oname,char *ename,char *pname,
   long size;
 
   if ((fp=fopen(filename,"rb"))==NULL)
-    error(100,filename);        /* error reading input file */
+    sc_error(100,filename);        /* error reading input file */
   /* load the complete file into memory */
   fseek(fp,0L,SEEK_END);
   size=ftell(fp);
   fseek(fp,0L,SEEK_SET);
   assert(size<INT_MAX);
   if ((string=(char *)malloc((int)size+1))==NULL)
-    error(103);                 /* insufficient memory */
+    sc_error(103);                 /* insufficient memory */
   /* fill with zeros; in MS-DOS, fread() may collapse CR/LF pairs to
    * a single '\n', so the string size may be smaller than the file
    * size. */
   memset(string,0,(int)size+1);
   if (fread(string,1,(int)size,fp)<(size_t)size)
-    error(100,filename);        /* error reading input file */
+    sc_error(100,filename);        /* error reading input file */
   fclose(fp);
   /* allocate table for option pointers */
   if ((argv=(char **)malloc(MAX_OPTIONS*sizeof(char*)))==NULL)
-    error(103);                 /* insufficient memory */
+    sc_error(103);                 /* insufficient memory */
   /* fill the options table */
   ptr=strtok(string," \t\r\n");
   for (argc=1; argc<MAX_OPTIONS && ptr!=NULL; argc++) {
@@ -2900,7 +2929,7 @@ static void parserespf(char *filename,char *oname,char *ename,char *pname,
     ptr=strtok(NULL," \t\r\n");
   } /* for */
   if (ptr!=NULL)
-    error(102,"option table");   /* table overflow */
+    sc_error(102,"option table");   /* table overflow */
   /* parse the option table */
   parseoptions(argc,argv,oname,ename,pname,codepage);
   /* free allocated memory */
@@ -3010,7 +3039,7 @@ static void setconfig(char *root)
         if (ptr!=NULL)
           *ptr='\0';
         if (!cp_path(path,"codepage"))
-          error(109,path);        /* codepage path */
+          sc_error(109,path);        /* codepage path */
       #endif
       /* also copy the root path (for the XML documentation) */
       #if !defined SC_LIGHT
@@ -3250,7 +3279,7 @@ static int getclassspec(int initialtok,int *fpublic,int *fstatic,int *fstock,int
   } /* if */
 
   if (err)
-    error(err);
+    sc_error(err);
   return err==0;
 }
 
@@ -3328,7 +3357,7 @@ static void parse(void)
     case tOPERATOR:
       lexpush();
       if (!newfunc(NULL,-1,FALSE,FALSE,FALSE)) {
-        error(10);              /* illegal function or declaration */
+        sc_error(10);              /* illegal function or declaration */
         lexclr(TRUE);           /* drop the rest of the line */
         litidx=0;               /* drop the literal queue too */
       } /* if */
@@ -3353,7 +3382,7 @@ static void parse(void)
         } else {
           lexpush();
           if (!newfunc("hook",0,FALSE,FALSE,FALSE)) {
-            error(10);          /* illegal function or declaration */
+            sc_error(10);          /* illegal function or declaration */
             lexclr(TRUE);       /* drop the rest of the line */
             litidx=0;           /* drop the literal queue too */
           } /* if */
@@ -3361,7 +3390,7 @@ static void parse(void)
       } else {
         lexpush();
         if (!newfunc(NULL,-1,FALSE,FALSE,FALSE)) {
-          error(10);            /* illegal function or declaration */
+          sc_error(10);            /* illegal function or declaration */
           lexclr(TRUE);         /* drop the rest of the line */
           litidx=0;             /* drop the literal queue too */
         } /* if */
@@ -3381,14 +3410,14 @@ static void parse(void)
       break;
     } /* case */
     case '}':
-      error(54);                /* unmatched closing brace */
+      sc_error(54);                /* unmatched closing brace */
       break;
     case '{':
-      error(55);                /* start of function body without function header */
+      sc_error(55);                /* start of function body without function header */
       break;
     default:
       if (freading) {
-        error(10);              /* illegal function or declaration */
+        sc_error(10);              /* illegal function or declaration */
         lexclr(TRUE);           /* drop the rest of the line */
         litidx=0;               /* drop any literal arrays (strings) */
       } /* if */
@@ -3582,7 +3611,7 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
    * or variable
    */
   if (tok==tNATIVE) {
-    error(42);          /* invalid combination of class specifiers */
+    sc_error(42);          /* invalid combination of class specifiers */
     return;
   } /* if */
 
@@ -3611,7 +3640,7 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
   if (tok==tOPERATOR) {
     lexpush();          /* push "operator" keyword back (for later analysis) */
     if (!newfunc(NULL,tag,fpublic,fstatic,fstock)) {
-      error(10);        /* illegal function or declaration */
+      sc_error(10);        /* illegal function or declaration */
       lexclr(TRUE);     /* drop the rest of the line */
       litidx=0;         /* drop the literal queue too */
     } /* if */
@@ -3694,25 +3723,25 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
     while (matchtoken('[')) {
       ident=iARRAY;
       if (numdim == sDIMEN_MAX) {
-        error(53);                      /* exceeding maximum number of dimensions */
+        sc_error(53);                      /* exceeding maximum number of dimensions */
         return;
       } /* if */
       size=needsub(&idxtag[numdim],&enumroot);  /* get size; size==0 for "var[]" */
       #if INT_MAX < LONG_MAX
         if (size > INT_MAX)
-          error(105);                   /* overflow, exceeding capacity */
+          sc_error(105);                   /* overflow, exceeding capacity */
       #endif
       if (ispublic)
-        error(56,name);                 /* arrays cannot be public */
+        sc_error(56,name);                 /* arrays cannot be public */
       dim[numdim++]=(int)size;
     } /* while */
     assert(sc_curstates==0);
     sc_curstates=getstates(name);
     if (sc_curstates<0) {
-      error(85,name);           /* empty state list on declaration */
+      sc_error(85,name);           /* empty state list on declaration */
       sc_curstates=0;
     } else if (sc_curstates>0 && ispublic) {
-      error(88,name);           /* public variables may not have states */
+      sc_error(88,name);           /* public variables may not have states */
       sc_curstates=0;
     } /* if */
     sym=findconst(name,NULL);
@@ -3724,7 +3753,7 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
       if (sym!=NULL && sym->states==NULL && sc_curstates>0)
         sym=NULL;               /* set to NULL, we found the global variable */
       if (sc_curstates>0 && findglb(name,sGLOBAL)!=NULL)
-        error(233,name);        /* state variable shadows a global variable */
+        sc_error(233,name);        /* state variable shadows a global variable */
     } /* if */
     /* we have either:
      * a) not found a matching variable (or rejected it, because it was a shadow)
@@ -3742,7 +3771,7 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
      * a different automaton
      */
     if (sym!=NULL && (sym->usage & uDEFINE)!=0)
-      error(21,name);                   /* symbol already defined */
+      sc_error(21,name);                   /* symbol already defined */
     /* if this variable is never used (which can be detected only in the
      * second stage), shut off code generation
      */
@@ -3775,7 +3804,7 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
       unsigned char *map;
 
       if (litidx!=0)
-        error(89,name); /* state variables may not be initialized */
+        sc_error(89,name); /* state variables may not be initialized */
       /* find an appropriate address for the state variable */
       /* assume that it cannot be found */
       address=sizeof(cell)*glb_declared;
@@ -3952,35 +3981,35 @@ static int declloc(int fstatic)
     assert(strlen(str)<=sNAMEMAX);
     strcpy(name,str);                   /* save symbol name */
     if (name[0]==PUBLIC_CHAR)
-      error(56,name);                   /* local variables cannot be public */
+      sc_error(56,name);                   /* local variables cannot be public */
     /* Note: block locals may be named identical to locals at higher
      * compound blocks (as with standard C); so we must check (and add)
      * the "nesting level" of local variables to verify the
      * multi-definition of symbols.
      */
     if ((sym=findloc(name))!=NULL && sym->compound==pc_nestlevel)
-      error(21,name);                   /* symbol already defined */
+      sc_error(21,name);                   /* symbol already defined */
     /* Although valid, a local variable whose name is equal to that
      * of a global variable or to that of a local variable at a lower
      * level might indicate a bug.
      */
     if (((sym=findloc(name))!=NULL && sym->compound!=pc_nestlevel) || findglb(name,sGLOBAL)!=NULL)
-      error(219,name);                  /* variable shadows another symbol */
+      sc_error(219,name);                  /* variable shadows another symbol */
     while (matchtoken('[')){
       ident=iARRAY;
       if (numdim == sDIMEN_MAX) {
-        error(53);                      /* exceeding maximum number of dimensions */
+        sc_error(53);                      /* exceeding maximum number of dimensions */
         return ident;
       } /* if */
       size=needsub(&idxtag[numdim],&enumroot); /* get size; size==0 for "var[]" */
       #if INT_MAX < LONG_MAX
         if (size > INT_MAX)
-          error(105);                   /* overflow, exceeding capacity */
+          sc_error(105);                   /* overflow, exceeding capacity */
       #endif
       dim[numdim++]=(int)size;
     } /* while */
     if (getstates(name))
-      error(88,name);           /* local variables may not have states */
+      sc_error(88,name);           /* local variables may not have states */
     if (ident==iARRAY || fstatic) {
       if (sc_alignnext) {
         aligndata(sc_dataalign);
@@ -4197,13 +4226,13 @@ static void initials(int ident,int tag,cell *size,int dim[],int numdim,
           /* declared like "myvar[];" which is senseless (note: this *does* make
            * sense in the case of a iREFARRAY, which is a function parameter)
            */
-          error(9); /* array has zero length -> invalid size */
+          sc_error(9); /* array has zero length -> invalid size */
           return;
         } /* if */
       } /* for */
       *size=calc_arraysize(dim,numdim,0);
       if (*size==(cell)CELL_MAX) {
-        error(9);       /* array is too big -> invalid size */
+        sc_error(9);       /* array is too big -> invalid size */
         return;
       } /* if */
       /* first reserve space for the indirection vectors of the array, then
@@ -4257,10 +4286,10 @@ static void initials(int ident,int tag,cell *size,int dim[],int numdim,
         if (dim[idx]==0) {
           dim[idx]=counteddim[idx];
         } else if (counteddim[idx]<dim[idx]) {
-          error(52);            /* array is not fully initialized */
+          sc_error(52);            /* array is not fully initialized */
           err++;
         } else if (counteddim[idx]>dim[idx]) {
-          error(18);            /* initialization data exceeds declared size */
+          sc_error(18);            /* initialization data exceeds declared size */
           err++;
         } /* if */
       } /* for */
@@ -4329,7 +4358,7 @@ static cell initarray(int ident,int tag,int dim[],int numdim,int cur,
     if (do_insert) {
       litinsert(0,startlit);
     } else if (idx>=dim[cur]) {
-      error(18);                /* initialization data exceeds array size */
+      sc_error(18);                /* initialization data exceeds array size */
       break;
     } /* if */
     if (cur+2<numdim) {
@@ -4353,7 +4382,7 @@ static cell initarray(int ident,int tag,int dim[],int numdim,int cur,
           } /* for */
           idx--;
         } else
-          error(41);            /* invalid ellipsis, array size unknown */
+          sc_error(41);            /* invalid ellipsis, array size unknown */
       } else {
         prev2_idx=prev1_idx;
         prev1_idx=litidx;
@@ -4373,9 +4402,9 @@ static cell initarray(int ident,int tag,int dim[],int numdim,int cur,
   assert(counteddim!=NULL);
   if (counteddim[cur]>0) {
     if (idx<counteddim[cur])
-      error(52);                /* array is not fully initialized */
+      sc_error(52);                /* array is not fully initialized */
     else if (idx>counteddim[cur])
-      error(18);                /* initialization data exceeds declared size */
+      sc_error(18);                /* initialization data exceeds declared size */
   } /* if */
   counteddim[cur]=idx;
 
@@ -4425,18 +4454,18 @@ static cell initvector(int ident,int tag,cell size,int startlit,int fillzero,
        * zeros, and toggle the tag
        */
       if (enumroot!=NULL && enumfield==NULL)
-        error(227);             /* more initiallers than enum fields */
+        sc_error(227);             /* more initiallers than enum fields */
       rtag=tag;                 /* preset, may be overridden by enum field tag */
       if (enumfield!=NULL) {
         cell step;
         int cmptag=enumfield->index;
         symbol *symfield=findconst(enumfield->name,&cmptag);
         if (cmptag>1)
-          error(91,enumfield->name); /* ambiguous constant, needs tag override */
+          sc_error(91,enumfield->name); /* ambiguous constant, needs tag override */
         assert(symfield!=NULL);
         assert(fieldlit<litidx);
         if (litidx-fieldlit>symfield->dim.array.length)
-          error(228);           /* length of initialler exceeds size of the enum field */
+          sc_error(228);           /* length of initialler exceeds size of the enum field */
         if (ellips) {
           step=prev1-prev2;
         } else {
@@ -4461,9 +4490,9 @@ static cell initvector(int ident,int tag,cell size,int startlit,int fillzero,
   if (ellips) {
     cell step=((litidx-startlit)==1) ? (cell)0 : prev1-prev2;
     if (size==0 || (litidx-startlit)==0)
-      error(41);                /* invalid ellipsis, array size unknown */
+      sc_error(41);                /* invalid ellipsis, array size unknown */
     else if ((litidx-startlit)==(int)size)
-      error(18);                /* initialisation data exceeds declared size */
+      sc_error(18);                /* initialisation data exceeds declared size */
     while ((litidx-startlit)<(int)size) {
       prev1+=step;
       litadd(prev1);
@@ -4476,7 +4505,7 @@ static cell initvector(int ident,int tag,cell size,int startlit,int fillzero,
   if (size==0) {
     size=litidx-startlit;         /* number of elements defined */
   } else if (litidx-startlit>(int)size) { /* e.g. "myvar[3]={1,2,3,4};" */
-    error(18);                  /* initialisation data exceeds declared size */
+    sc_error(18);                  /* initialisation data exceeds declared size */
     litidx=(int)size+startlit;    /* avoid overflow in memory moves */
   } /* if */
   return size;
@@ -4495,7 +4524,7 @@ static cell init(int ident,int *tag,int *errorfound)
      * increases "litidx")
      */
     if (ident==iVARIABLE) {
-      error(6);         /* must be assigned to an array */
+      sc_error(6);         /* must be assigned to an array */
       litidx=1;         /* reset literal queue */
     } /* if */
     *tag=0;
@@ -4526,7 +4555,7 @@ static cell needsub(int *tag,constvalue_root **enumroot)
 
   constexpr(&val,tag,&sym); /* get value (must be constant expression) */
   if (val<=0) {
-    error(9);               /* negative array size is invalid; assumed zero */
+    sc_error(9);               /* negative array size is invalid; assumed zero */
     val=0;
   } /* if */
   needtoken(']');
@@ -4562,7 +4591,7 @@ static void decl_const(int vclass)
   do {
     tag=pc_addtag(NULL);
     if (lex(&val,&str)!=tSYMBOL)        /* read in (new) token */
-      error(20,str);                    /* invalid symbol name */
+      sc_error(20,str);                    /* invalid symbol name */
     symbolline=fline;                   /* save line where symbol was found */
     strcpy(constname,str);              /* save symbol name */
     needtoken('=');
@@ -4632,7 +4661,7 @@ static void decl_enum(int vclass,int fstatic)
       constexpr(&increment,NULL,NULL);
       if (tok==taSHL) {
         if (increment<0 || increment>=PAWN_CELL_SIZE)
-          error(241);                   /* negative or too big shift count */
+          sc_error(241);                   /* negative or too big shift count */
         if (increment<0)
           increment=0;
       } /* if */
@@ -4657,7 +4686,7 @@ static void decl_enum(int vclass,int fstatic)
     } /* if */
     /* start a new list for the element names */
     if ((enumroot=(constvalue_root*)malloc(sizeof(constvalue_root)))==NULL)
-      error(103);                       /* insufficient memory (fatal error) */
+      sc_error(103);                       /* insufficient memory (fatal error) */
     memset(enumroot,0,sizeof(constvalue_root));
   } /* if */
 
@@ -4695,7 +4724,7 @@ static void decl_enum(int vclass,int fstatic)
         int num=(inctok==taSHL) ? 242   /* shift overflow in enum element declaration */
                                 : 246;  /* multiplication overflow in enum element declaration */
         errorset(sSETPOS,symline);
-        error(num,constname);
+        sc_error(num,constname);
         errorset(sSETPOS,-1);
         /* don't reset "warn_overflow" yet, we'll need to use it later */
       } /* if */
@@ -4703,7 +4732,7 @@ static void decl_enum(int vclass,int fstatic)
         const char *name=noeffect_sym->name;
         str=sc_tokens[inctok-tFIRST];
         errorset(sSETPOS,noeffect_sym->lnumber);
-        error(245,str,increment,name);  /* enum increment has no effect on zero value */
+        sc_error(245,str,increment,name);  /* enum increment has no effect on zero value */
         errorset(sSETPOS,-1);
         warn_noeffect=FALSE;
       } /* if */
@@ -4831,7 +4860,7 @@ static int getstates(const char *funcname)
       automaton=automaton_add(fsaname);
       assert(automaton!=NULL);
       if (fsa>=0 && automaton->index!=fsa)
-        error(83,funcname); /* multiple automatons for a single function/variable */
+        sc_error(83,funcname); /* multiple automatons for a single function/variable */
       fsa=automaton->index;
     } /* if */
     state=state_add(statename,fsa);
@@ -4864,7 +4893,7 @@ static void attachstatelist(symbol *sym, int state_id)
     constvalue *stateptr;
     if (sym->states==NULL) {
       if ((sym->states=(constvalue_root*)malloc(sizeof(constvalue_root)))==NULL)
-        error(103);             /* insufficient memory (fatal error) */
+        sc_error(103);             /* insufficient memory (fatal error) */
       memset(sym->states,0,sizeof(constvalue_root));
     } /* if */
     /* see whether the id already exists (add new state only if it does not
@@ -4879,7 +4908,7 @@ static void attachstatelist(symbol *sym, int state_id)
     else if (stateptr->value==0)
       stateptr->value=code_idx;
     else
-      error(84,sym->name);
+      sc_error(84,sym->name);
     /* also check for another conflicting situation: a fallback function
      * without any states
      */
@@ -4889,7 +4918,7 @@ static void attachstatelist(symbol *sym, int state_id)
       for (stateptr=sym->states->first; stateptr!=NULL && stateptr->index==-1; stateptr=stateptr->next)
         /* nothing */;
       if (stateptr==NULL)
-        error(85,sym->name);      /* no states are defined for this function */
+        sc_error(85,sym->name);      /* no states are defined for this function */
     } /* if */
   } /* if */
 }
@@ -4904,14 +4933,14 @@ SC_FUNC symbol *fetchfunc(char *name,int tag)
 
   if ((sym=findglb(name,sGLOBAL))!=NULL) {/* already in symbol table? */
     if (sym->ident!=iFUNCTN) {
-      error(21,name);                     /* yes, but not as a function */
+      sc_error(21,name);                     /* yes, but not as a function */
       return NULL;                        /* make sure the old symbol is not damaged */
     } else if ((sym->usage & uNATIVE)!=0) {
-      error(21,name);                     /* yes, and it is a native */
+      sc_error(21,name);                     /* yes, and it is a native */
     } /* if */
     assert(sym->vclass==sGLOBAL);
     if ((sym->usage & uPROTOTYPED)!=0 && sym->tag!=tag)
-      error(25);                          /* mismatch from earlier prototype */
+      sc_error(25);                          /* mismatch from earlier prototype */
     if ((sym->usage & uDEFINE)==0) {
       /* as long as the function stays undefined, update the address and the tag */
       if (sym->states==NULL)
@@ -4996,7 +5025,7 @@ static int operatorname(char *name)
     break;
   default:
     name[0]='\0';
-    error(7);           /* operator cannot be redefined (or bad operator name) */
+    sc_error(7);           /* operator cannot be redefined (or bad operator name) */
     return 0;
   } /* switch */
 
@@ -5019,19 +5048,19 @@ static int operatoradjust(int opertok,symbol *sym,char *opername,int resulttag)
   while (arg=&sym->dim.arglist[count], arg->ident!=0) {
     if (count<2) {
       if (arg->numtags>1)
-        error(65,count+1);  /* function argument may only have a single tag */
+        sc_error(65,count+1);  /* function argument may only have a single tag */
       else if (arg->numtags==1)
         tags[count]=arg->tags[0];
     } /* if */
     if (opertok=='~' && count==0) {
       if (arg->ident!=iREFARRAY)
-        error(73,arg->name);/* must be an array argument */
+        sc_error(73,arg->name);/* must be an array argument */
     } else {
       if (arg->ident!=iVARIABLE)
-        error(66,arg->name);/* must be non-reference argument */
+        sc_error(66,arg->name);/* must be non-reference argument */
     } /* if */
     if (arg->hasdefault)
-      error(59,arg->name);  /* arguments of an operator may not have a default value */
+      sc_error(59,arg->name);  /* arguments of an operator may not have a default value */
     count++;
   } /* while */
 
@@ -5046,19 +5075,19 @@ static int operatoradjust(int opertok,symbol *sym,char *opername,int resulttag)
   case tINC:
   case tDEC:
     if (count!=1)
-      error(62);      /* number or placement of the operands does not fit the operator */
+      sc_error(62);      /* number or placement of the operands does not fit the operator */
     break;
   case '-':
     if (count!=1 && count!=2)
-      error(62);      /* number or placement of the operands does not fit the operator */
+      sc_error(62);      /* number or placement of the operands does not fit the operator */
     break;
   default:
     if (count!=2)
-      error(62);      /* number or placement of the operands does not fit the operator */
+      sc_error(62);      /* number or placement of the operands does not fit the operator */
   } /* switch */
 
   if (tags[0]==0 && ((opertok!='=' && tags[1]==0) || (opertok=='=' && resulttag==0)))
-    error(64);        /* cannot change predefined operators */
+    sc_error(64);        /* cannot change predefined operators */
 
   /* change the operator name */
   assert(!strempty(opername));
@@ -5068,7 +5097,7 @@ static int operatoradjust(int opertok,symbol *sym,char *opername,int resulttag)
     if ((oldsym->usage & uDEFINE)!=0) {
       char errname[2*sNAMEMAX+16];
       funcdisplayname(errname,tmpname);
-      error(21,errname);        /* symbol already defined */
+      sc_error(21,errname);        /* symbol already defined */
     } /* if */
     sym->usage|=oldsym->usage;  /* copy flags from the previous definition */
     for (i=0; i<oldsym->numrefers; i++)
@@ -5097,13 +5126,13 @@ static int check_operatortag(int opertok,int resulttag,char *opername)
   case tlLE:
   case tlGE:
     if (resulttag!=BOOLTAG) {
-      error(63,opername,"bool:"); /* operator X requires a "bool:" result tag */
+      sc_error(63,opername,"bool:"); /* operator X requires a "bool:" result tag */
       return FALSE;
     } /* if */
     break;
   case '~':
     if (resulttag!=0) {
-      error(63,opername,"_:");    /* operator "~" requires a "_:" result tag */
+      sc_error(63,opername,"_:");    /* operator "~" requires a "_:" result tag */
       return FALSE;
     } /* if */
     break;
@@ -5185,7 +5214,7 @@ SC_FUNC void check_index_tagmismatch(char *symname,int expectedtag,int actualtag
     } /* if */
     if(errline>0)
       errorset(sSETPOS,errline);
-    error(229,symname,expected_tagname,actual_tagname); /* index tag mismatch */
+    sc_error(229,symname,expected_tagname,actual_tagname); /* index tag mismatch */
     if(errline>0)
       errorset(sSETPOS,-1);
   } /* if */
@@ -5206,7 +5235,7 @@ SC_FUNC void check_tagmismatch(int formaltag,int actualtag,int allowcoerce,int e
     } /* if */
     if(errline>0)
       errorset(sSETPOS,errline);
-    error(213,"tag",formal_tagname,actual_tagname); /* tag mismatch */
+    sc_error(213,"tag",formal_tagname,actual_tagname); /* tag mismatch */
     if(errline>0)
       errorset(sSETPOS,-1);
   } /* if */
@@ -5251,7 +5280,7 @@ SC_FUNC void check_tagmismatch_multiple(int formaltags[],int numtags,int actualt
     } /* if */
     if(errline>0)
       errorset(sSETPOS,errline);
-    error(213,(numtags==1) ? "tag" : "tags",formal_tagnames,actual_tagname); /* tag mismatch */
+    sc_error(213,(numtags==1) ? "tag" : "tags",formal_tagnames,actual_tagname); /* tag mismatch */
     if(errline>0)
       errorset(sSETPOS,-1);
   } /* if */
@@ -5308,7 +5337,7 @@ static void check_reparse(symbol *sym)
   if ((sym->usage & (uPROTOTYPED | uREAD))==uREAD && sym->tag!=0) {
     int curstatus=sc_status;
     sc_status=statWRITE;  /* temporarily set status to WRITE, so the warning isn't blocked */
-    error(208);
+    sc_error(208);
     sc_status=curstatus;
     sc_reparse=TRUE;      /* must add another pass to "initial scan" phase */
   } /* if */
@@ -5341,15 +5370,15 @@ static void funcstub(int fnative)
      * dimensions
      */
     if (numdim == sDIMEN_MAX) {
-      error(53);                /* exceeding maximum number of dimensions */
+      sc_error(53);                /* exceeding maximum number of dimensions */
       return;
     } /* if */
     size=needsub(&idxtag[numdim],NULL); /* get size; size==0 for "var[]" */
     if (size==0)
-      error(9);                 /* invalid array size */
+      sc_error(9);                 /* invalid array size */
     #if INT_MAX < LONG_MAX
       if (size > INT_MAX)
-        error(105);             /* overflow, exceeding capacity */
+        sc_error(105);             /* overflow, exceeding capacity */
     #endif
     dim[numdim++]=(int)size;
   } /* while */
@@ -5358,7 +5387,7 @@ static void funcstub(int fnative)
   fpublic=(tok==tPUBLIC) || (tok==tSYMBOL && str[0]==PUBLIC_CHAR);
   if (fnative) {
     if (fpublic || tok==tSTOCK || tok==tSTATIC || (tok==tSYMBOL && *str==PUBLIC_CHAR))
-      error(42);                /* invalid combination of class specifiers */
+      sc_error(42);                /* invalid combination of class specifiers */
   } else {
     if (tok==tPUBLIC || tok==tSTOCK || tok==tSTATIC)
       tok=lex(&val,&str);
@@ -5371,7 +5400,7 @@ static void funcstub(int fnative)
 
   if (tok==tOPERATOR) {
     if (numdim!=0) {
-      error(10);                /* invalid function or declaration */
+      sc_error(10);                /* invalid function or declaration */
       numdim=0;                 /* ignore the array size specification */
     } /* if */
     opertok=operatorname(symbolname);
@@ -5380,7 +5409,7 @@ static void funcstub(int fnative)
     check_operatortag(opertok,tag,symbolname);
   } else {
     if (tok!=tSYMBOL && freading) {
-      error(10);                /* illegal function or declaration */
+      sc_error(10);                /* illegal function or declaration */
       return;
     } /* if */
     strcpy(symbolname,str);
@@ -5412,14 +5441,14 @@ static void funcstub(int fnative)
   if (fpublic && opertok!=0) {
     char symname[2*sNAMEMAX+16];  /* allow space for user defined operators */
     funcdisplayname(symname,sym->name);
-    error(56,symname);  /* operators cannot be public */
+    sc_error(56,symname);  /* operators cannot be public */
   } /* if */
 
   if (getstates(symbolname)!=0) {
     if (fnative || opertok!=0)
-      error(82);                /* native functions and operators may not have states */
+      sc_error(82);                /* native functions and operators may not have states */
     else
-      error(231);               /* ignoring state specifications on forward declarations */
+      sc_error(231);               /* ignoring state specifications on forward declarations */
   } /* if */
 
   /* for a native operator, also need to specify an "exported" function name;
@@ -5471,13 +5500,13 @@ static void funcstub(int fnative)
        * we can't rely on the code being the same on all passes (mainly because
        * of conditional compilation, e.g. '#if defined <function name>') */
       if (numdim!=sym->child->dim.array.level+1) {
-        error(25);              /* function heading differs from prototype */
+        sc_error(25);              /* function heading differs from prototype */
       } else {
         int i=0;
         sub=sym->child;
         do {
           if (dim[i]!=sub->dim.array.length) {
-            error(25);          /* function heading differs from prototype */
+            sc_error(25);          /* function heading differs from prototype */
             break;
           } /* if */
           sub=sub->child;
@@ -5533,7 +5562,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
     tag= (firsttag>=0) ? firsttag : pc_addtag(NULL);
     tok=lex(&val,&str);
     if (tok==tNATIVE || (tok==tPUBLIC && stock))
-      error(42);                /* invalid combination of class specifiers */
+      sc_error(42);                /* invalid combination of class specifiers */
     if (tok==t__PRAGMA) {
       dopragma();
       tok=lex(&val,&str);
@@ -5545,7 +5574,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
       check_operatortag(opertok,tag,symbolname);
     } else {
       if (tok!=tSYMBOL && freading) {
-        error(20,str);          /* invalid symbol name */
+        sc_error(20,str);          /* invalid symbol name */
         return FALSE;
       } /* if */
       assert(strlen(str)<=sNAMEMAX);
@@ -5560,7 +5589,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   if (symbolname[0]==PUBLIC_CHAR) {
     fpublic=TRUE;               /* implicitly public function */
     if (stock)
-      error(42);                /* invalid combination of class specifiers */
+      sc_error(42);                /* invalid combination of class specifiers */
   } /* if */
   sym=fetchfunc(symbolname,tag);/* get a pointer to the function entry */
   if (sym==NULL || (sym->usage & uNATIVE)!=0)
@@ -5574,7 +5603,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
    * from the outside
    */
   if (fpublic && (sym->usage & uFORWARD)==0 && opertok==0)
-    error(235,symbolname);
+    sc_error(235,symbolname);
   bck_attributes=pc_attributes;
   bck_deprecate=pc_deprecate;
   pc_attributes=0;
@@ -5585,16 +5614,16 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   if (fpublic && opertok!=0) {
     char symname[2*sNAMEMAX+16];  /* allow space for user defined operators */
     funcdisplayname(symname,sym->name);
-    error(56,symname);  /* operators cannot be public */
+    sc_error(56,symname);  /* operators cannot be public */
   } /* if */
   if (strcmp(symbolname,uMAINFUNC)==0 || strcmp(symbolname,uENTRYFUNC)==0) {
     if (argcnt>0)
-      error(5);         /* "main()" and "entry()" functions may not have any arguments */
+      sc_error(5);         /* "main()" and "entry()" functions may not have any arguments */
     sym->usage|=uREAD;  /* "main()" is the program's entry point: always used */
   } /* if */
   state_id=getstates(symbolname);
   if (state_id>0 && (opertok!=0 || strcmp(symbolname,uMAINFUNC)==0))
-    error(82);          /* operators may not have states, main() may neither */
+    sc_error(82);          /* operators may not have states, main() may neither */
   pc_deprecate=bck_deprecate;
   pc_attributes=bck_attributes;
   if (matchtoken(t__PRAGMA))
@@ -5605,9 +5634,9 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   if (matchtoken(';')) {
     sym->usage|=uFORWARD;
     if (!sc_needsemicolon)
-      error(218);       /* old style prototypes used with optional semicolons */
+      sc_error(218);       /* old style prototypes used with optional semicolons */
     if (state_id!=0)
-      error(231);       /* state specification on forward declaration is ignored */
+      sc_error(231);       /* state specification on forward declaration is ignored */
     delete_symbols(&loctab,0,TRUE,TRUE);  /* prototype is done; forget everything */
     return TRUE;
   } /* if */
@@ -5621,10 +5650,10 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
     glbdecl=glb_declared;
   } /* if */
   if ((sym->usage & uDEFINE)!=0 && (sym->states==NULL || state_id==0))
-    error(21,sym->name); /* function already defined, either without states or the current definition has no states */
+    sc_error(21,sym->name); /* function already defined, either without states or the current definition has no states */
   if ((sym->flags & flagDEPRECATED)!=0 && fpublic) {
     char *ptr= (sym->documentation!=NULL) ? sym->documentation : "";
-    error(234,symbolname,ptr);  /* deprecated (definitely a public function) */
+    sc_error(234,symbolname,ptr);  /* deprecated (definitely a public function) */
   } /* if */
   if (pc_naked) {
     sym->flags|=flagNAKED;
@@ -5693,7 +5722,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
     if ((sym->usage & uRETVALUE)!=0) {
       char symname[2*sNAMEMAX+16];  /* allow space for user defined operators */
       funcdisplayname(symname,sym->name);
-      error(209,symname);       /* function should return a value */
+      sc_error(209,symname);       /* function should return a value */
     } /* if */
   } /* if */
   endfunc();
@@ -5820,31 +5849,31 @@ static int declargs(symbol *sym,int chkshadow)
         break;
       case '&':
         if (ident!=iVARIABLE || numtags>0)
-          error(1,sc_tokens[tSYMBOL-tFIRST],"&");
+          sc_error(1,sc_tokens[tSYMBOL-tFIRST],"&");
         if (fconst)
-          error(238, "const reference"); /* meaningless combination of class specifiers */
+          sc_error(238, "const reference"); /* meaningless combination of class specifiers */
         ident=iREFERENCE;
         break;
       case tCONST:
         if (ident!=iVARIABLE || numtags>0 || fpragma)
-          error(1,sc_tokens[tSYMBOL-tFIRST],sc_tokens[tCONST-tFIRST]);
+          sc_error(1,sc_tokens[tSYMBOL-tFIRST],sc_tokens[tCONST-tFIRST]);
         fconst=TRUE;
         break;
       case t__PRAGMA:
         if (ident!=iVARIABLE || numtags>0)
-          error(1,sc_tokens[tSYMBOL-tFIRST],sc_tokens[t__PRAGMA-tFIRST]);
+          sc_error(1,sc_tokens[tSYMBOL-tFIRST],sc_tokens[t__PRAGMA-tFIRST]);
         dopragma();
         fpragma=TRUE;
         break;
       case tLABEL:
         if (numtags>0)
-          error(1,sc_tokens[tSYMBOL-tFIRST],"-tagname-");
+          sc_error(1,sc_tokens[tSYMBOL-tFIRST],"-tagname-");
         tags[0]=pc_addtag(ptr);
         numtags=1;
         break;
       case '{':
         if (numtags>0)
-          error(1,sc_tokens[tSYMBOL-tFIRST],"-tagname-");
+          sc_error(1,sc_tokens[tSYMBOL-tFIRST],"-tagname-");
         numtags=0;
         while (numtags<MAXTAGS) {
           if (!matchtoken('_') && !needtoken(tSYMBOL))
@@ -5860,10 +5889,10 @@ static int declargs(symbol *sym,int chkshadow)
         break;
       case tSYMBOL:
         if (argcnt>=sMAXARGS)
-          error(45);                    /* too many function arguments */
+          sc_error(45);                    /* too many function arguments */
         strcpy(name,ptr);               /* save symbol name */
         if (name[0]==PUBLIC_CHAR)
-          error(56,name);               /* function arguments cannot be public */
+          sc_error(56,name);               /* function arguments cannot be public */
         if (numtags==0)
           tags[numtags++]=0;            /* default tag */
         /* Stack layout:
@@ -5875,19 +5904,19 @@ static int declargs(symbol *sym,int chkshadow)
          */
         doarg(name,ident,(argcnt+3)*sizeof(cell),tags,numtags,fpublic,fconst,!!(sym->dim.arglist[argcnt].usage & uWRITTEN),chkshadow,&arg);
         if (fpublic && arg.hasdefault)
-          error(59,name);       /* arguments of a public function may not have a default value */
+          sc_error(59,name);       /* arguments of a public function may not have a default value */
         if ((sym->usage & uPROTOTYPED)==0) {
           /* redimension the argument list, add the entry */
           arginfo* new_arglist=(arginfo*)realloc(sym->dim.arglist,(argcnt+2)*sizeof(arginfo));
           if (new_arglist==NULL)
-            error(103);                 /* insufficient memory */
+            sc_error(103);                 /* insufficient memory */
           sym->dim.arglist=new_arglist;
           memset(&sym->dim.arglist[argcnt+1],0,sizeof(arginfo));  /* keep the list terminated */
           sym->dim.arglist[argcnt]=arg;
         } else {
           /* check the argument with the earlier definition */
           if (argcnt>oldargcnt || !argcompare(&sym->dim.arglist[argcnt],&arg))
-            error(25);          /* function definition does not match prototype */
+            sc_error(25);          /* function definition does not match prototype */
           /* may need to free default array argument and the tag list */
           if (arg.ident==iREFARRAY && arg.hasdefault)
             free(arg.defvalue.array.data);
@@ -5903,16 +5932,16 @@ static int declargs(symbol *sym,int chkshadow)
         break;
       case tELLIPS:
         if (ident!=iVARIABLE || fpragma)
-          error(10);                    /* illegal function or declaration */
+          sc_error(10);                    /* illegal function or declaration */
         if (fconst)
-          error(238, "const variable arguments"); /* meaningless combination of class specifiers */
+          sc_error(238, "const variable arguments"); /* meaningless combination of class specifiers */
         if (numtags==0)
           tags[numtags++]=0;            /* default tag */
         if ((sym->usage & uPROTOTYPED)==0) {
           /* redimension the argument list, add the entry iVARARGS */
           arginfo* new_arglist=(arginfo*)realloc(sym->dim.arglist,(argcnt+2)*sizeof(arginfo));
           if (new_arglist==NULL)
-            error(103);                 /* insufficient memory */
+            sc_error(103);                 /* insufficient memory */
           sym->dim.arglist=new_arglist;
           memset(&sym->dim.arglist[argcnt+1],0,sizeof(arginfo));  /* keep the list terminated */
           sym->dim.arglist[argcnt].ident=iVARARGS;
@@ -5922,16 +5951,16 @@ static int declargs(symbol *sym,int chkshadow)
           sym->dim.arglist[argcnt].numtags=numtags;
           sym->dim.arglist[argcnt].tags=(int*)malloc(numtags*sizeof tags[0]);
           if (sym->dim.arglist[argcnt].tags==NULL)
-            error(103);                 /* insufficient memory */
+            sc_error(103);                 /* insufficient memory */
           memcpy(sym->dim.arglist[argcnt].tags,tags,numtags*sizeof tags[0]);
         } else {
           if (argcnt>oldargcnt || sym->dim.arglist[argcnt].ident!=iVARARGS)
-            error(25);          /* function definition does not match prototype */
+            sc_error(25);          /* function definition does not match prototype */
         } /* if */
         argcnt++;
         break;
       default:
-        error(10);                      /* illegal function or declaration */
+        sc_error(10);                      /* illegal function or declaration */
       } /* switch */
     } while (tok=='&' || tok==tLABEL || tok==tCONST || tok==t__PRAGMA
              || (tok!=tELLIPS && matchtoken(','))); /* more? */
@@ -5953,23 +5982,23 @@ static int declargs(symbol *sym,int chkshadow)
       for (altidx=0; altidx<argcnt && strcmp(ptr,arglist[altidx].name)!=0; altidx++)
         /* nothing */;
       if (altidx>=argcnt) {
-        error(17,ptr);                  /* undefined symbol */
+        sc_error(17,ptr);                  /* undefined symbol */
       } else {
         assert(arglist[idx].defvalue.size.symname!=NULL);
         /* check the level against the number of dimensions */
         if (arglist[idx].defvalue.size.level>0
             && arglist[idx].defvalue.size.level>=arglist[altidx].numdim)
-          error(28,arglist[idx].name);  /* invalid subscript */
+          sc_error(28,arglist[idx].name);  /* invalid subscript */
         /* check the type of the argument whose size to take; for a iVARIABLE
          * or a iREFERENCE, this is always 1 (so the code is redundant)
          */
         assert(arglist[altidx].ident!=iVARARGS);
         if (arglist[altidx].ident!=iREFARRAY && (arglist[idx].hasdefault & uSIZEOF)!=0) {
           if ((arglist[idx].hasdefault & uTAGOF)!=0) {
-            error(81,arglist[idx].name);  /* cannot take "tagof" an indexed array */
+            sc_error(81,arglist[idx].name);  /* cannot take "tagof" an indexed array */
           } else {
             assert(arglist[altidx].ident==iVARIABLE || arglist[altidx].ident==iREFERENCE);
-            error(223,ptr);             /* redundant sizeof */
+            sc_error(223,ptr);             /* redundant sizeof */
           } /* if */
         } /* if */
       } /* if */
@@ -6003,16 +6032,16 @@ static void doarg(char *name,int ident,int offset,int tags[],int numtags,
   arg->numdim=0;
   if (matchtoken('[')) {
     if (ident==iREFERENCE)
-      error(67,name);           /* illegal declaration ("&name[]" is unsupported) */
+      sc_error(67,name);           /* illegal declaration ("&name[]" is unsupported) */
     do {
       if (arg->numdim == sDIMEN_MAX) {
-        error(53);              /* exceeding maximum number of dimensions */
+        sc_error(53);              /* exceeding maximum number of dimensions */
         return;
       } /* if */
       size=needsub(&arg->idxtag[arg->numdim],&enumroot);/* may be zero here, it is a pointer anyway */
       #if INT_MAX < LONG_MAX
         if (size > INT_MAX)
-          error(105);           /* overflow, exceeding capacity */
+          sc_error(105);           /* overflow, exceeding capacity */
       #endif
       arg->dim[arg->numdim]=(int)size;
       arg->numdim+=1;
@@ -6054,7 +6083,7 @@ static void doarg(char *name,int ident,int offset,int tags[],int numtags,
         cell val;
         int parentheses;
         if (ident==iREFERENCE)
-          error(66,name);       /* argument may not be a reference */
+          sc_error(66,name);       /* argument may not be a reference */
         parentheses=0;
         while (matchtoken('('))
           parentheses++;
@@ -6068,7 +6097,7 @@ static void doarg(char *name,int ident,int offset,int tags[],int numtags,
           /* save the name of the argument whose size id to take */
           tokeninfo(&val,&symname);
           if ((arg->defvalue.size.symname=duplicatestring(symname)) == NULL)
-            error(103);         /* insufficient memory */
+            sc_error(103);         /* insufficient memory */
           arg->defvalue.size.level=0;
           if (size_tag_token==uSIZEOF) {
             while (matchtoken('[')) {
@@ -6098,14 +6127,14 @@ static void doarg(char *name,int ident,int offset,int tags[],int numtags,
   arg->numtags=numtags;
   arg->tags=(int*)malloc(numtags*sizeof tags[0]);
   if (arg->tags==NULL)
-    error(103);                 /* insufficient memory */
+    sc_error(103);                 /* insufficient memory */
   memcpy(arg->tags,tags,numtags*sizeof tags[0]);
   argsym=findloc(name);
   if (argsym!=NULL) {
-    error(21,name);             /* symbol already defined */
+    sc_error(21,name);             /* symbol already defined */
   } else {
     if (chkshadow && (argsym=findglb(name,sSTATEVAR))!=NULL && argsym->ident!=iFUNCTN)
-      error(219,name);          /* variable shadows another symbol */
+      sc_error(219,name);          /* variable shadows another symbol */
     /* add details of type and address */
     assert(numtags>0);
     argsym=addvariable(name,offset,ident,sLOCAL,tags[0],
@@ -6697,7 +6726,7 @@ static long max_stacksize(symbol *root,int *recursion)
   symstack=(symbol **)malloc((numfunctions+1)*sizeof(symbol*));
   rsymstack=(symbol **)malloc((numfunctions+1)*sizeof(symbol*));
   if (symstack==NULL || rsymstack==NULL)
-    error(103);         /* insufficient memory (fatal error) */
+    sc_error(103);         /* insufficient memory (fatal error) */
   memset(symstack,0,(numfunctions+1)*sizeof(symbol*));
   memset(rsymstack,0,(numfunctions+1)*sizeof(symbol*));
 
@@ -6768,7 +6797,7 @@ static int testsymbols(symbol *root,int level,int testlabs,int testconst)
           error_suggest(19,sym->name,NULL,estSYMBOL,esfLABEL);  /* not a label: ... */
         } else if ((sym->usage & uREAD)==0) {
           errorset(sSETPOS,sym->lnumber);
-          error(203,sym->name);     /* symbol isn't used: ... */
+          sc_error(203,sym->name);     /* symbol isn't used: ... */
           errorset(sSETPOS,-1);
         } /* if */
       } /* if */
@@ -6777,7 +6806,7 @@ static int testsymbols(symbol *root,int level,int testlabs,int testconst)
       if ((sym->usage & (uDEFINE | uREAD | uNATIVE | uSTOCK | uPUBLIC))==uDEFINE) {
         funcdisplayname(symname,sym->name);
         if (!strempty(symname))
-          error(203,symname);       /* symbol isn't used ... (and not public/native/stock) */
+          sc_error(203,symname);       /* symbol isn't used ... (and not public/native/stock) */
       } /* if */
       if (((sym->usage & uPUBLIC)!=0 || strcmp(sym->name,uMAINFUNC)==0)
           && (sym->usage & uDEFINE)!=0)
@@ -6789,7 +6818,7 @@ static int testsymbols(symbol *root,int level,int testlabs,int testconst)
     case iCONSTEXPR:
       if (testconst && (sym->usage & uREAD)==0) {
         errorset(sSETPOS,sym->lnumber);
-        error(203,sym->name);       /* symbol isn't used: ... */
+        sc_error(203,sym->name);       /* symbol isn't used: ... */
         errorset(sSETPOS,-1);
       } /* if */
       break;
@@ -6799,11 +6828,11 @@ static int testsymbols(symbol *root,int level,int testlabs,int testconst)
         break;                      /* hierarchical data type */
       if ((sym->usage & (uWRITTEN | uREAD | uSTOCK | uPUBLIC))==0) {
         errorset(sSETPOS,sym->lnumber);
-        error(203,sym->name,sym->lnumber);  /* symbol isn't used (and not stock) */
+        sc_error(203,sym->name,sym->lnumber);  /* symbol isn't used (and not stock) */
         errorset(sSETPOS,-1);
       } else if ((sym->usage & (uREAD | uSTOCK | uPUBLIC))==0 && sym->ident!=iREFERENCE) {
         errorset(sSETPOS,sym->lnumber);
-        error(204,sym->name);       /* value assigned to symbol is never used */
+        sc_error(204,sym->name);       /* value assigned to symbol is never used */
         errorset(sSETPOS,-1);
       } else if ((sym->usage & (uWRITTEN | uPUBLIC | uCONST))==0 && sym->ident==iREFARRAY) {
         int warn = TRUE;
@@ -6816,7 +6845,7 @@ static int testsymbols(symbol *root,int level,int testlabs,int testconst)
         } /* for */
         if (warn) {
           errorset(sSETPOS, sym->lnumber);
-          error(214, sym->name);       /* make array argument "const" */
+          sc_error(214, sym->name);       /* make array argument "const" */
           errorset(sSETPOS, -1);
         } /* if */
       } /* if */
@@ -6862,7 +6891,7 @@ static void scanloopvariables(symstate **loopvars,int dowhile)
   assert(num!=0);
   *loopvars=(symstate *)calloc((size_t)num,sizeof(symstate));
   if (*loopvars==NULL)
-    error(103); /* insufficient memory */
+    sc_error(103); /* insufficient memory */
 
   for (num=0,sym=start; sym!=NULL; num++,sym=sym->next) {
     /* If the variable already has the uLOOPVAR flag set (from being used
@@ -6911,7 +6940,7 @@ static void testloopvariables(symstate *loopvars,int dowhile,int line)
         pc_numloopvars--;
     if (pc_numloopvars==0 && warnnum==251) {
       errorset(sSETPOS,line);
-      error(251); /* none of the variables used in loop condition are modified in loop body */
+      sc_error(251); /* none of the variables used in loop condition are modified in loop body */
       errorset(sSETPOS,-1);
     } /* if */
   } /* if */
@@ -6924,7 +6953,7 @@ static void testloopvariables(symstate *loopvars,int dowhile,int line)
          * were modified inside the loop body */
         if (pc_numloopvars==0 && warnnum==250) {
           errorset(sSETPOS,line);
-          error(250,sym->name); /* variable used in loop condition not modified in loop body */
+          sc_error(250,sym->name); /* variable used in loop condition not modified in loop body */
           errorset(sSETPOS,-1);
         } /* if */
       } /* if */
@@ -6976,9 +7005,9 @@ static void destructsymbols(symbol *root,int level)
           char *ptr= (sym->documentation!=NULL) ? sym->documentation : "";
           funcdisplayname(symname,opsym->name);
           if ((opsym->usage & uMISSING)!=0)
-            error(4,symname,ptr);       /* function not defined */
+            sc_error(4,symname,ptr);       /* function not defined */
           if ((opsym->usage & uPROTOTYPED)==0)
-            error(71,symname);          /* operator must be declared before use */
+            sc_error(71,symname);          /* operator must be declared before use */
         } /* if */
         /* save PRI, in case of a return statement */
         if (!savepri) {
@@ -7002,7 +7031,7 @@ static void destructsymbols(symbol *root,int level)
            * one should declare all dimensions!
            */
           if (elements==0)
-            error(46,sym->name);        /* array size is unknown */
+            sc_error(46,sym->name);        /* array size is unknown */
         } else {
           elements=1;
           offset=0;
@@ -7036,7 +7065,7 @@ static constvalue *insert_constval(constvalue *prev,constvalue *next,
   constvalue *cur;
 
   if ((cur=(constvalue*)malloc(sizeof(constvalue)))==NULL)
-    error(103);       /* insufficient memory (fatal error) */
+    sc_error(103);       /* insufficient memory (fatal error) */
   memset(cur,0,sizeof(constvalue));
   if (name!=NULL) {
     assert(strlen(name)<sNAMEMAX+1);
@@ -7167,10 +7196,10 @@ SC_FUNC symbol *add_constant(char *name,cell val,int vclass,int tag)
       redef=TRUE;               /* redefinition of a constant (non-enum) to a different tag is not allowed */
     } /* if */
     if (redef) {
-      error(21,name);           /* symbol already defined */
+      sc_error(21,name);           /* symbol already defined */
       return NULL;
     } else if (sym->addr!=val || (sym->usage & uENUMROOT)!=0) {
-      error(201,name);          /* redefinition of constant (different value) */
+      sc_error(201,name);          /* redefinition of constant (different value) */
       sym->addr=val;            /* set new value */
     } /* if */
     /* silently ignore redefinitions of constants with the same value & tag */
@@ -7216,7 +7245,7 @@ SC_FUNC symbol *add_builtin_string_constant(char *name,const char *val,
     sym=findloc(name);
   if (sym!=NULL) {
     if (sym->ident!=iARRAY) {
-      error(21,name);           /* symbol already defined */
+      sc_error(21,name);           /* symbol already defined */
       return NULL;
     } /* if */
   } else {
@@ -7253,7 +7282,7 @@ static void statement(int *lastindent,int allow_decl)
   char *st;
 
   if (!freading) {
-    error(36);                  /* empty statement */
+    sc_error(36);                  /* empty statement */
     return;
   } /* if */
   errorset(sRESET,0);
@@ -7272,7 +7301,7 @@ static void statement(int *lastindent,int allow_decl)
   /* lex() has set stmtindent */
   if (lastindent!=NULL && tok!=tLABEL) {
     if (*lastindent>=0 && *lastindent!=stmtindent && !indent_nowarn && sc_tabsize>0)
-      error(217);               /* loose indentation */
+      sc_error(217);               /* loose indentation */
     *lastindent=stmtindent;
     indent_nowarn=FALSE;        /* if warning was blocked, re-enable it */
   } /* if */
@@ -7281,14 +7310,14 @@ static void statement(int *lastindent,int allow_decl)
     /* nothing */
     break;
   case tSTOCK:
-    error(10);                  /* invalid function or declaration */
+    sc_error(10);                  /* invalid function or declaration */
     /* fallthrough */
   case tNEW:
     if (allow_decl) {
       declloc(FALSE);
       lastst=tNEW;
     } else {
-      error(3);                 /* declaration only valid in a block */
+      sc_error(3);                 /* declaration only valid in a block */
     } /* if */
     break;
   case tSTATIC:
@@ -7298,7 +7327,7 @@ static void statement(int *lastindent,int allow_decl)
       declloc(TRUE);
       lastst=tNEW;
     } else {
-      error(3);                 /* declaration only valid in a block */
+      sc_error(3);                 /* declaration only valid in a block */
     } /* if */
     break;
   case '{':
@@ -7309,7 +7338,7 @@ static void statement(int *lastindent,int allow_decl)
     /* lastst (for "last statement") does not change */
     break;
   case ';':
-    error(36);                  /* empty statement */
+    sc_error(36);                  /* empty statement */
     break;
   case tIF:
     lastst=doif();
@@ -7438,7 +7467,7 @@ static void compound(int stmt_sameline,int starttok)
   pc_nestlevel+=1;              /* increase compound statement level */
   while (matchtoken(endtok)==0){/* repeat until compound statement is closed */
     if (!freading){
-      error(30,block_start);    /* compound block not closed at end of file */
+      sc_error(30,block_start);    /* compound block not closed at end of file */
       break;
     } else {
       if (count_stmt>0 && isterminal(lastst)) {
@@ -7451,11 +7480,11 @@ static void compound(int stmt_sameline,int starttok)
           sym=findloc(name);
           /* before issuing a warning, check if the label was previously used (via 'goto') */
           if (sym!=NULL && sym->ident==iLABEL && (sym->usage & uREAD)==0)
-            error(225);         /* unreachable code */
+            sc_error(225);         /* unreachable code */
         } else if (lastst==tTERMSWITCH && matchtoken(tRETURN)) {
           lexpush();            /* push the token so it can be analyzed later */
         } else {
-          error(225);           /* unreachable code */
+          sc_error(225);           /* unreachable code */
         } /* if */
       } /* if */
       statement(&indent,TRUE);  /* do a statement */
@@ -7508,9 +7537,9 @@ static int doexpr(int comma,int chkeffect,int allowarray,int mark_endexpr,
     pc_ovlassignment=FALSE;
     ident=expression(val,tag,symptr,chkfuncresult);
     if (!allowarray && (ident==iARRAY || ident==iREFARRAY))
-      error(33,"-unknown-");    /* array must be indexed */
+      sc_error(33,"-unknown-");    /* array must be indexed */
     if (chkeffect && !pc_sideeffect)
-      error(215);               /* expression has no effect */
+      sc_error(215);               /* expression has no effect */
     sc_allowproccall=FALSE;     /* cannot use "procedure call" syntax anymore */
   } while (comma && matchtoken(',')); /* more? */
   if (mark_endexpr)
@@ -7537,7 +7566,7 @@ SC_FUNC int constexpr(cell *val,int *tag,symbol **symptr)
   stgdel(index,cidx);   /* scratch generated code */
   stgset(FALSE);        /* stop stage-buffering */
   if (ident!=iCONSTEXPR) {
-    error(8);           /* must be constant expression */
+    sc_error(8);           /* must be constant expression */
     if (val!=NULL)
       *val=0;
     if (tag!=NULL)
@@ -7597,7 +7626,7 @@ static int test(int label,int parens,int invert)
     tok=matchtoken(',');
     if (tok) {
       if (!pc_sideeffect)
-        error(248);
+        sc_error(248);
       markexpr(sEXPR,NULL,0);
     } /* if */
   } while (tok); /* do */
@@ -7605,17 +7634,17 @@ static int test(int label,int parens,int invert)
     needtoken(endtok);
   if (ident==iARRAY || ident==iREFARRAY) {
     char *ptr=(sym!=NULL) ? sym->name : "-unknown-";
-    error(33,ptr);              /* array must be indexed */
+    sc_error(33,ptr);              /* array must be indexed */
   } /* if */
   if (ident==iCONSTEXPR) {      /* constant expression */
     int testtype=0;
     sc_intest=(short)POPSTK_I();/* restore stack */
     stgdel(index,cidx);
     if (constval) {             /* code always executed */
-      error(206);               /* redundant test: always non-zero */
+      sc_error(206);               /* redundant test: always non-zero */
       testtype=tENDLESS;
     } else {
-      error(205);               /* redundant code: never executed */
+      sc_error(205);               /* redundant code: never executed */
       jumplabel(label);
     } /* if */
     if (localstaging) {
@@ -7662,7 +7691,7 @@ static int doif(void)
     /* to avoid the "dangling else" error, we want a warning if the "else"
      * has a lower indent than the matching "if" */
     if (stmtindent<ifindent && sc_tabsize>0)
-      error(217);               /* loose indentation */
+      sc_error(217);               /* loose indentation */
     memoizeassignments(pc_nestlevel+1,&assignments);
     flab2=getlabel();
     if (!isterminal(lastst))
@@ -7899,7 +7928,7 @@ static int doswitch(void)
   endtok= matchtoken('(') ? ')' : tDO;
   ident=doexpr(TRUE,FALSE,FALSE,FALSE,&swtag,NULL,TRUE,NULL);   /* evaluate switch expression */
   if (ident==iCONSTEXPR)
-    error(243);                 /* redundant code: switch control expression is constant */
+    sc_error(243);                 /* redundant code: switch control expression is constant */
   needtoken(endtok);
   /* generate the code for the switch statement, the label is the address
    * of the case table (to be generated later).
@@ -7937,7 +7966,7 @@ static int doswitch(void)
       if (casecount!=0)
         memoizeassignments(pc_nestlevel+1,&assignments);
       if (swdefault!=FALSE)
-        error(15);        /* "default" case must be last in switch statement */
+        sc_error(15);        /* "default" case must be last in switch statement */
       lbl_case=getlabel();
       PUSHSTK_I(sc_allowtags);
       sc_allowtags=FALSE; /* do not allow tagnames here */
@@ -7970,7 +7999,7 @@ static int doswitch(void)
              csp=cse, cse=cse->next)
           /* nothing */;
         if (cse!=NULL && cse->value==val)
-          error(40,val);                /* duplicate "case" label */
+          sc_error(40,val);                /* duplicate "case" label */
         /* Since the label is stored as a string in the "constvalue", the
          * size of an identifier must be at least 8, as there are 8
          * hexadecimal digits in a 32-bit number.
@@ -7986,7 +8015,7 @@ static int doswitch(void)
           cell end;
           constexpr(&end,&csetag,NULL);
           if (end<=val)
-            error(50);                  /* invalid range */
+            sc_error(50);                  /* invalid range */
           check_tagmismatch(swtag,csetag,TRUE,-1);
           enumsym=NULL; /* stop counting the number of covered enum elements */
           while (++val<=end) {
@@ -7997,7 +8026,7 @@ static int doswitch(void)
                  csp=cse, cse=cse->next)
               /* nothing */;
             if (cse!=NULL && cse->value==val)
-              error(40,val);            /* duplicate "case" label */
+              sc_error(40,val);            /* duplicate "case" label */
             assert(csp==NULL || csp->next==cse);
             insert_constval(csp,cse,itoh(lbl_case),val,0);
           } /* while */
@@ -8015,7 +8044,7 @@ static int doswitch(void)
       if (casecount!=0)
         memoizeassignments(pc_nestlevel+1,&assignments);
       if (swdefault!=FALSE)
-        error(16);         /* multiple defaults in switch */
+        sc_error(16);         /* multiple defaults in switch */
       lbl_case=getlabel();
       setlabel(lbl_case);
       needtoken(':');
@@ -8030,7 +8059,7 @@ static int doswitch(void)
       break;
     default:
       if (tok!=endtok) {
-        error(2);
+        sc_error(2);
         indent_nowarn=TRUE; /* disable this check */
         tok=endtok;     /* break out of the loop after an error */
       } /* if */
@@ -8056,7 +8085,7 @@ static int doswitch(void)
       if (find_constval_byval(&caselist,cur->value)!=NULL)
         continue;
       errorset(sSETPOS,save_fline);
-      error(244,cur->name); /* enum element not handled in switch */
+      sc_error(244,cur->name); /* enum element not handled in switch */
       errorset(sSETPOS,-1);
     } /* for */
   } /* if */
@@ -8094,7 +8123,7 @@ static int doswitch(void)
  */
 static void docase(int isdefault)
 {
-  error(14);                        /* invalid statement; not in switch */
+  sc_error(14);                        /* invalid statement; not in switch */
   if (!isdefault) {
     /* try to skim through the case values, so they won't be
      * misinterpreted as a separate statement later */
@@ -8102,7 +8131,7 @@ static void docase(int isdefault)
     sc_allowtags=FALSE;             /* do not allow tagnames here */
     do {
       /* no need to verify the values, as the error output is blocked
-       * for the rest of the statement anyway (by "error(14)" above);
+       * for the rest of the statement anyway (by "sc_error(14)" above);
        * simply eat the values by calling constexpr() */
       constexpr(NULL,NULL,NULL);
       if (matchtoken(tDBLDOT))
@@ -8188,10 +8217,10 @@ static void dolabel(void)
 
   tokeninfo(&val,&st);  /* retrieve label name again */
   if (find_constval(&tagname_tab,st,0)!=NULL)
-    error(221,st);      /* label name shadows tagname */
+    sc_error(221,st);      /* label name shadows tagname */
   sym=fetchlab(st);
   if ((sym->usage & uDEFINE)!=0)
-    error(21,st);       /* symbol already defined */
+    sc_error(21,st);       /* symbol already defined */
   setlabel((int)sym->addr);
   /* since one can jump around variable declarations or out of compound
    * blocks, the stack must be manually adjusted
@@ -8232,9 +8261,9 @@ static void emit_invalid_token(int expected_token,int found_token)
   assert(expected_token>=tFIRST);
   if (found_token<tFIRST) {
     sprintf(s,"%c",(char)found_token);
-    error(1,sc_tokens[expected_token-tFIRST],s);
+    sc_error(1,sc_tokens[expected_token-tFIRST],s);
   } else {
-    error(1,sc_tokens[expected_token-tFIRST],sc_tokens[found_token-tFIRST]);
+    sc_error(1,sc_tokens[expected_token-tFIRST],sc_tokens[found_token-tFIRST]);
   } /* if */
 }
 
@@ -8273,7 +8302,7 @@ static int emit_getlval(int *identptr,emit_outval *p,int *islocal,
   tok=lex(&val,&str);
   if (tok!=tSYMBOL) {
 invalid_lvalue:
-    error(22);          /* must be lvalue */
+    sc_error(22);          /* must be lvalue */
     return FALSE;
   } /* if */
 
@@ -8281,7 +8310,7 @@ invalid_lvalue:
   if (sym==NULL)
     sym=findglb(str,sSTATEVAR);
   if (sym==NULL || (sym->ident!=iFUNCTN && sym->ident!=iREFFUNC && (sym->usage & uDEFINE)==0)) {
-    error(17,str);      /* undefined symbol */
+    sc_error(17,str);      /* undefined symbol */
     return FALSE;
   } /* if */
   markusage(sym,uREAD | uWRITTEN);
@@ -8307,7 +8336,7 @@ invalid_lvalue:
       *identptr=iARRAYCHAR;
       close='}';
     } else {
-      error(33,sym->name);      /* array must be indexed */
+      sc_error(33,sym->name);      /* array must be indexed */
       return FALSE;
     } /* if */
     if (store_alt || store_pri) {
@@ -8323,7 +8352,7 @@ invalid_lvalue:
       length *= (8*sizeof(cell))/sCHARBITS;
     if (ident==iCONSTEXPR) {    /* if the index is a constant value, check it at compile time */
       if (val<0 || (length!=0 && val>=length)) {
-        error(32,sym->name);    /* array index out of bounds */
+        sc_error(32,sym->name);    /* array index out of bounds */
         return FALSE;
       } /* if */
     } else if (length!=0) {     /* otherwise generate code for a run-time boundary check */
@@ -8423,14 +8452,14 @@ invalid_lvalue:
   } /* switch */
 
   if (!staging) {   /* issue an error if a pseudo-opcode is used outside of function body */
-    error(10);      /* invalid function or declaration */
+    sc_error(10);      /* invalid function or declaration */
     return FALSE;
   } /* if */
   if ((sym->ident==iARRAY || sym->ident==iREFARRAY) && close=='}' && !allow_char) {
     /* issue an error if array character access isn't allowed
      * (currently it's only in 'push.u.adr')
      */
-    error(35,1);    /* argument type mismatch (argument 1) */
+    sc_error(35,1);    /* argument type mismatch (argument 1) */
     return FALSE;
   } /* if */
   return TRUE;
@@ -8453,7 +8482,7 @@ static int emit_getrval(int *identptr,cell *val)
     assert((emit_flags & efEXPR)!=0);
     stgget(&index,&cidx);
   } else {
-    error(10);          /* invalid function or declaration */
+    sc_error(10);          /* invalid function or declaration */
     result=FALSE;
   } /* if */
 
@@ -8473,7 +8502,7 @@ static int emit_getrval(int *identptr,cell *val)
     break;
   case iARRAY:
   case iREFARRAY:
-    error(33,(sym!=NULL) ? sym->name : "-unknown-");    /* array must be indexed */
+    sc_error(33,(sym!=NULL) ? sym->name : "-unknown-");    /* array must be indexed */
     result=FALSE;
     break;
   } /* switch */
@@ -8507,7 +8536,7 @@ fetchtok:
     if (sym==NULL)
       sym=findglb(str,sSTATEVAR);
     if (sym==NULL || (sym->ident!=iFUNCTN && sym->ident!=iREFFUNC && (sym->usage & uDEFINE)==0)) {
-      error(17,str);    /* undefined symbol */
+      sc_error(17,str);    /* undefined symbol */
       return FALSE;
     } /* if */
     if (sym->ident==iLABEL) {
@@ -8562,7 +8591,7 @@ fetchtok:
     needtoken(')');
     p->value.ucell=(ucell)(negate ? -val : val);
     if (ident!=iCONSTEXPR) {
-      error(8);         /* must be constant expression */
+      sc_error(8);         /* must be constant expression */
       return FALSE;
     } /* if */
     break;
@@ -8590,7 +8619,7 @@ fetchtok:
         sprintf(ival,"-%c",tok);
       else
         sprintf(ival,"-(%s)",sc_tokens[tok-tFIRST]);
-      error(1,sc_tokens[expected_tok-tFIRST],ival);
+      sc_error(1,sc_tokens[expected_tok-tFIRST],ival);
       return FALSE;
     } /* if */
   default:
@@ -8629,7 +8658,7 @@ static void emit_param_index(emit_outval *p,int isrange,
       if (val==valid_values[i])
         return;
   } /* if */
-  error(241);    /* negative or too big shift count */
+  sc_error(241);    /* negative or too big shift count */
 }
 
 static void emit_param_nonneg(emit_outval *p)
@@ -8647,7 +8676,7 @@ static void emit_param_nonneg(emit_outval *p)
   #error Unsupported cell size
 #endif
     sprintf(ival,"%"PRIdC,(cell)p->value.ucell);
-    error(1,sc_tokens[teNONNEG-tFIRST],ival);
+    sc_error(1,sc_tokens[teNONNEG-tFIRST],ival);
   } /* if */
 }
 
@@ -8655,7 +8684,7 @@ static void emit_param_shift(emit_outval *p)
 {
   if (emit_param_any_internal(p,tNUMBER,FALSE,TRUE))
     if (p->value.ucell>=(sizeof(cell)*8))
-      error(50);    /* invalid range */
+      sc_error(50);    /* invalid range */
 }
 
 static void emit_param_data(emit_outval *p)
@@ -8686,7 +8715,7 @@ static void emit_param_data(emit_outval *p)
     } else {
       sym=findglb(str,sSTATEVAR);
       if (sym==NULL) {
-        error(17,str);  /* undefined symbol */
+        sc_error(17,str);  /* undefined symbol */
         return;
       } /* if */
       markusage(sym,(sym->ident==iFUNCTN || sym->ident==iREFFUNC) ? uREAD : (uREAD | uWRITTEN));
@@ -8709,7 +8738,7 @@ static void emit_param_data(emit_outval *p)
   if ((val % sizeof(cell))==0)
     p->value.ucell=(ucell)val;
   else
-    error(11);  /* must be a multiple of cell size */
+    sc_error(11);  /* must be a multiple of cell size */
 }
 
 static void emit_param_local(emit_outval *p,int allow_ref)
@@ -8749,7 +8778,7 @@ fetchtok:
     } else {
       sym=findglb(str,sSTATEVAR);
       if (sym==NULL) {
-        error(17,str);  /* undefined symbol */
+        sc_error(17,str);  /* undefined symbol */
         return;
       } /* if */
       markusage(sym,(sym->ident==iFUNCTN || sym->ident==iREFFUNC) ? uREAD : (uREAD | uWRITTEN));
@@ -8774,7 +8803,7 @@ fetchtok:
         sprintf(ival,"-%c",tok);
       else
         sprintf(ival,"-(%s)",sc_tokens[tok-tFIRST]);
-      error(1,sc_tokens[teLOCAL-tFIRST],ival);
+      sc_error(1,sc_tokens[teLOCAL-tFIRST],ival);
       return;
     }
   default:
@@ -8785,7 +8814,7 @@ fetchtok:
     return;
   } /* switch */
   if ((val % sizeof(cell))!=0) {
-    error(11);  /* must be a multiple of cell size */
+    sc_error(11);  /* must be a multiple of cell size */
     return;
   }
   p->value.ucell=(ucell)(negate ? -val : val);
@@ -8854,7 +8883,7 @@ static void emit_param_function(emit_outval *p,int isnative)
     if (sym==NULL)
       sym=findglb(str,sSTATEVAR);
     if (sym==NULL) {
-      error(17,str);    /* undefined symbol */
+      sc_error(17,str);    /* undefined symbol */
       return;
     } /* if */
     if (sym->ident==iFUNCTN || sym->ident==iREFFUNC) {
@@ -9627,17 +9656,17 @@ SC_FUNC void emit_parse_line(void)
     /* find the corresponding argument handler and call it */
     i=emit_findopcode(name);
     if (emit_opcodelist[i].name==NULL && name[0]!='\0')
-      error(104,name); /* invalid assembler instruction */
+      sc_error(104,name); /* invalid assembler instruction */
     emit_opcodelist[i].func(name);
   } else if (tok==tLABEL) {
     if ((emit_flags & (efEXPR | efGLOBAL))!=0) {
-      error(29);        /* invalid expression, assumed zero */
+      sc_error(29);        /* invalid expression, assumed zero */
     } else if (find_constval(&tagname_tab,st,0)!=NULL) {
-      error(221,st);    /* label name shadows tagname */
+      sc_error(221,st);    /* label name shadows tagname */
     } else {
       sym=fetchlab(st);
       if ((sym->usage & uDEFINE)!=0)
-        error(21,st);   /* symbol already defined */
+        sc_error(21,st);   /* symbol already defined */
       setlabel((int)sym->addr);
       sym->usage|=uDEFINE;
     } /* if */
@@ -9651,7 +9680,7 @@ SC_FUNC void emit_parse_line(void)
     while (*lptr<=' ' && *lptr!='\0')
       lptr++;
     if (*lptr!='\0' && *lptr!='}')
-      error(38);  /* extra characters on line */
+      sc_error(38);  /* extra characters on line */
   } /* if */
 }
 
@@ -9694,7 +9723,7 @@ static void doreturn(void)
   if (!matchtoken(tTERM)) {
     /* "return <value>" */
     if ((rettype & uRETNONE)!=0)
-      error(78);                        /* mix "return;" and "return value;" */
+      sc_error(78);                        /* mix "return;" and "return value;" */
     assert(pc_retexpr==FALSE);
     pc_retexpr=TRUE;
     pc_retheap=0;
@@ -9703,7 +9732,7 @@ static void doreturn(void)
     needtoken(tTERM);
     /* only warn about unreachable code if the return value is not constant */
     if (ident!=iCONSTEXPR && lastst==tTERMSWITCH)
-      error(225); /* unreachable code */
+      sc_error(225); /* unreachable code */
     /* see if this function already has a sub type (an array attached) */
     assert(curfunc!=NULL);
     sub=curfunc->child;
@@ -9712,9 +9741,9 @@ static void doreturn(void)
       int retarray=(ident==iARRAY || ident==iREFARRAY);
       /* there was an earlier "return" statement in this function */
       if ((sub==NULL && retarray && sym!=NULL) || (sub!=NULL && !retarray))
-        error(79);                      /* mixing "return array;" and "return value;" */
+        sc_error(79);                      /* mixing "return array;" and "return value;" */
       if (retarray && (curfunc->usage & uPUBLIC)!=0)
-        error(90,curfunc->name);        /* public function may not return array */
+        sc_error(90,curfunc->name);        /* public function may not return array */
     } /* if */
     rettype|=uRETVALUE;                 /* function returns a value */
     if (ident==iARRAY || ident==iREFARRAY) {
@@ -9722,7 +9751,7 @@ static void doreturn(void)
       cell arraysize;
       if (sym==NULL) {
         /* array literals cannot be returned directly */
-        error(29); /* invalid expression, assumed zero */
+        sc_error(29); /* invalid expression, assumed zero */
       } else {
         if (sub!=NULL) {
           assert(sub->ident==iREFARRAY);
@@ -9731,12 +9760,12 @@ static void doreturn(void)
            */
           level=sym->dim.array.level;
           if (sub->dim.array.level!=level) {
-            error(48);                    /* array dimensions must match */
+            sc_error(48);                    /* array dimensions must match */
           } else {
             for (numdim=0; numdim<=level; numdim++) {
               dim[numdim]=(int)sub->dim.array.length;
               if (sym->dim.array.length!=dim[numdim])
-                error(47);    /* array sizes must match */
+                sc_error(47);    /* array sizes must match */
               if (numdim<level) {
                 sym=sym->child;
                 sub=sub->child;
@@ -9765,7 +9794,7 @@ static void doreturn(void)
             } /* if */
             /* check that all dimensions are known */
             if (dim[numdim]<=0)
-              error(46,sym->name);
+              sc_error(46,sym->name);
           } /* for */
           /* the address of the array is stored in a hidden parameter; the address
            * of this parameter is 1 + the number of parameters (times the size of
@@ -9822,7 +9851,7 @@ static void doreturn(void)
       char symname[2*sNAMEMAX+16];      /* allow space for user defined operators */
       assert(curfunc!=NULL);
       funcdisplayname(symname,curfunc->name);
-      error(209,symname);               /* function should return a value */
+      sc_error(209,symname);               /* function should return a value */
     } /* if */
     rettype|=uRETNONE;                  /* function does not return anything */
   } /* if */
@@ -10024,7 +10053,7 @@ static void addwhile(int *ptr)
   ptr[wqEXIT]=getlabel();
   ptr[wqLVL]=pc_nestlevel+1;
   if (wqptr>=(wq+wqTABSZ-wqSIZE))
-    error(102,"loop table");    /* loop table overflow (too many active loops)*/
+    sc_error(102,"loop table");    /* loop table overflow (too many active loops)*/
   k=0;
   while (k<wqSIZE){     /* copy "ptr" to while queue table */
     *wqptr=*ptr;
@@ -10043,7 +10072,7 @@ static void delwhile(void)
 static int *readwhile(void)
 {
   if (wqptr<=wq){
-    error(24);          /* out of context */
+    sc_error(24);          /* out of context */
     return NULL;
   } else {
     return (wqptr-wqSIZE);
@@ -10086,7 +10115,7 @@ static char *parsestringparam(int onlycheck,int *bck_litidx)
     } else {
       str=sc_tokens[tok-tFIRST];
     } /* if */
-    error(1,sc_tokens[tSTRING-tFIRST],str);
+    sc_error(1,sc_tokens[tSTRING-tFIRST],str);
     return NULL;
   } /* if */
   assert(litidx>*bck_litidx);
@@ -10163,7 +10192,7 @@ static void dopragma(void)
       free(pc_deprecate);
       pc_deprecate=duplicatestring(&str[i]);
       if (pc_deprecate==NULL)
-        error(103);     /* insufficient memory */
+        sc_error(103);     /* insufficient memory */
       pc_attributes |= (1U << attrDEPRECATED);
     } else if (!strcmp(str,"unused")) {
       pc_attributes |= (1U << attrUNUSED);
@@ -10209,7 +10238,7 @@ static void dopragma(void)
       } /* if */
     } else {
 unknown_pragma:
-      error(207);       /* unknown #pragma */
+      sc_error(207);       /* unknown #pragma */
     } /* if */
 
     /* remove the string from the literal queue */
@@ -10336,7 +10365,7 @@ SC_FUNC cell do_static_check(int use_warning)
   if (recstartpos!=0 && pc_recstr[recstartpos]==' ')
     str++;      /* skip leading whitespace */
   if (ident!=iCONSTEXPR)
-    error(8);           /* must be constant expression */
+    sc_error(8);           /* must be constant expression */
   stgdel(index,cidx);   /* scratch generated code */
   if (!already_staging) {
     errorset(sEXPRRELEASE,0);
@@ -10356,7 +10385,7 @@ SC_FUNC cell do_static_check(int use_warning)
   if (val==0) {
     int errnum=use_warning ? 249    /* check failed */
                            : 110;   /* assertion failed */
-    error(errnum,(str!=NULL) ? str : "");
+    sc_error(errnum,(str!=NULL) ? str : "");
     if (optmsg)
       litidx=bck_litidx;        /* remove the string from the literal queue */
     if (already_recording)

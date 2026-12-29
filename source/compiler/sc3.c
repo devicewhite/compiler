@@ -201,9 +201,9 @@ static void (*unopers[])(void) = { lneg, neg, user_inc, user_dec };
     char *ptr= (sym->documentation!=NULL) ? sym->documentation : "";
     funcdisplayname(symname,sym->name);
     if ((sym->usage & uMISSING)!=0)
-      error(4,symname,ptr);       /* function not defined */
+      sc_error(4,symname,ptr);       /* function not defined */
     if ((sym->usage & uPROTOTYPED)==0)
-      error(71,symname);          /* operator must be declared before use */
+      sc_error(71,symname);          /* operator must be declared before use */
   } /* if */
 
   /* we don't want to use the redefined operator in the function that
@@ -390,7 +390,7 @@ static int skim(int *opstr,void (*testfunc)(int),int dropval,int endval,
 
     foundop=nextop(&opidx,opstr);
     if ((foundop || hits) && (lval->ident==iARRAY || lval->ident==iREFARRAY))
-      error(33, lval->sym ? lval->sym->name : "-unknown-");  /* array was not indexed in an expression */
+      sc_error(33, lval->sym ? lval->sym->name : "-unknown-");  /* array was not indexed in an expression */
     if (foundop) {
       if (!hits) {
         /* this is the first operator in the list */
@@ -462,7 +462,7 @@ static void checkfunction(value *lval)
     if (sym!=curfunc && (sym->usage & uRETVALUE)==0 && (sym->flags & flagNAKED)==0) {
       char symname[2*sNAMEMAX+16];  /* allow space for user defined operators */
       funcdisplayname(symname,sym->name);
-      error(209,symname);       /* function should return a value */
+      sc_error(209,symname);       /* function should return a value */
     } /* if */
   } else {
     /* function not yet defined, set */
@@ -489,7 +489,7 @@ static int plnge(int *opstr,int opoff,int (*hier)(value *lval),value *lval,
   count=0;
   do {
     if (chkbitwise && count++>0 && bitwise_opercount!=0)
-      error(212);
+      sc_error(212);
     opidx+=opoff;               /* add offset to index returned by nextop() */
     plnge2(op1[opidx],hier,lval,&lval2);
     if (op1[opidx]==ob_and || op1[opidx]==ob_or)
@@ -523,7 +523,7 @@ static int plnge_rel(int *opstr,int opoff,int (*hier)(value *lval),value *lval)
   do {
     /* same check as in plnge(), but "chkbitwise" is always TRUE */
     if (count>0 && bitwise_opercount!=0)
-      error(212);
+      sc_error(212);
     if (count>0) {
       relop_prefix();
       lval2.boolresult=lval->boolresult;
@@ -630,16 +630,16 @@ static void plnge2(void (*oper)(void),
       pc_sideeffect=FALSE;
     if (lval1->ident==iARRAY || lval1->ident==iREFARRAY) {
       char *ptr=(lval1->sym!=NULL) ? lval1->sym->name : "-unknown-";
-      error(33,ptr);                    /* array must be indexed */
+      sc_error(33,ptr);                    /* array must be indexed */
     } else if (lval2->ident==iARRAY || lval2->ident==iREFARRAY) {
       char *ptr=(lval2->sym!=NULL) ? lval2->sym->name : "-unknown-";
-      error(33,ptr);                    /* array must be indexed */
+      sc_error(33,ptr);                    /* array must be indexed */
     } /* if */
     /* ??? ^^^ should do same kind of error checking with functions */
 
     /* If we're handling a division operation, make sure the divisor is not zero. */
     if ((oper==os_div || oper==os_mod) && lval2->ident==iCONSTEXPR && lval2->constval==0)
-      error(94); /* division by zero */
+      sc_error(94); /* division by zero */
 
     /* check whether an "operator" function is defined for the tag names
      * (a constant expression cannot be optimized in that case)
@@ -666,10 +666,10 @@ static void plnge2(void (*oper)(void),
           if (oper==opers[i])
             break;
         assert(i<arraysize(opers));
-        error(247,opnames[i],str_w247binary);   /* use of operator on \"bool:\" values */
+        sc_error(247,opnames[i],str_w247binary);   /* use of operator on \"bool:\" values */
       } else if ((oper==ob_sal || oper==os_sar || oper==ou_sar)
           && (lval2->ident==iCONSTEXPR && (lval2->constval<0 || lval2->constval>=PAWN_CELL_SIZE))) {
-        error(241);             /* negative or too big shift count */
+        sc_error(241);             /* negative or too big shift count */
       } /* if */
       if (lval1->ident==iCONSTEXPR && lval2->ident==iCONSTEXPR) {
         /* only constant expression if both constant */
@@ -744,7 +744,7 @@ static cell calc(cell left,void (*oper)(),cell right,char *boolresult)
   else if (oper==os_mod)
     return flooreddiv(left,right,TRUE);
   else
-    error(29);  /* invalid expression, assumed 0 (this should never occur) */
+    sc_error(29);  /* invalid expression, assumed 0 (this should never occur) */
   return 0;
 }
 
@@ -934,7 +934,7 @@ static int hier14(value *lval1)
     case '=':           /* simple assignment */
       oper=NULL;
       if (sc_intest)
-        error(211);     /* possibly unintended assignment */
+        sc_error(211);     /* possibly unintended assignment */
       break;
     default:
       lexpush();
@@ -951,20 +951,20 @@ static int hier14(value *lval1)
   } else if (lval1->ident==iARRAY || lval1->ident==iREFARRAY) {
     /* array assignment is permitted too (with restrictions) */
     if (oper)
-      return error(23); /* array assignment must be simple assignment */
+      return sc_error(23); /* array assignment must be simple assignment */
     assert(lval1->sym!=NULL);
     if (array_totalsize(lval1->sym)==0)
-      return error(46,lval1->sym->name);        /* unknown array size */
+      return sc_error(46,lval1->sym->name);        /* unknown array size */
     lvalue=TRUE;
   } /* if */
 
   /* operand on left side of assignment must be lvalue */
   if (!lvalue)
-    return error(22);                   /* must be lvalue */
+    return sc_error(22);                   /* must be lvalue */
   /* may not change "constant" parameters */
   assert(lval1->sym!=NULL);
   if ((lval1->sym->usage & uCONST)!=0)
-    return error(22);           /* assignment to const argument */
+    return sc_error(22);           /* assignment to const argument */
   sc_allowproccall=FALSE;       /* may no longer use "procedure call" syntax */
 
   lval3=*lval1;         /* save symbol to enable storage of expression result */
@@ -992,7 +992,7 @@ static int hier14(value *lval1)
         same=same && (lval3.arrayidx[i]==lval2.arrayidx[i]);
       } /* for */
       if (same)
-        error(226,lval3.sym->name);   /* self-assignment */
+        sc_error(226,lval3.sym->name);   /* self-assignment */
     } /* if */
   } else {
     if (oper) {
@@ -1009,7 +1009,7 @@ static int hier14(value *lval1)
       /* check whether lval2 and lval3 (old lval1) refer to the same variable */
       if (lval2.ident==iVARIABLE && lval3.ident==lval2.ident && lval3.sym==lval2.sym) {
         assert(lval3.sym!=NULL);
-        error(226,lval3.sym->name);   /* self-assignment */
+        sc_error(226,lval3.sym->name);   /* self-assignment */
       } /* if */
     } /* if */
   } /* if */
@@ -1040,14 +1040,14 @@ static int hier14(value *lval1)
     } /* if */
     if (lval2.ident!=iARRAY && lval2.ident!=iREFARRAY
         && (lval2.sym==NULL || lval2.constval<=0))
-      error(33,lval3.sym->name);        /* array must be indexed */
+      sc_error(33,lval3.sym->name);        /* array must be indexed */
     if (lval2.sym!=NULL) {
       if (lval2.constval==0) {
         val=lval2.sym->dim.array.length;/* array variable */
       } else {
         val=lval2.constval;
         if (lval2.sym->dim.array.level!=0)
-          error(28,lval2.sym->name);
+          sc_error(28,lval2.sym->name);
       } /* if */
       level=lval2.sym->dim.array.level;
       idxtag=lval2.sym->x.tags.index;
@@ -1068,9 +1068,9 @@ static int hier14(value *lval1)
       } /* if */
     } /* if */
     if (lval3.sym->dim.array.level!=level)
-      return error(48); /* array dimensions must match */
+      return sc_error(48); /* array dimensions must match */
     else if (ltlength<val || (exactmatch && ltlength>val) || val==0)
-      return error(47); /* array sizes must match */
+      return sc_error(47); /* array sizes must match */
     else if (lval3.ident!=iARRAYCELL)
       check_index_tagmismatch((lval2.sym!=NULL) ? lval2.sym->name : lval3.sym->name,lval3.sym->x.tags.index,idxtag,TRUE,0);
     if (level>0) {
@@ -1091,7 +1091,7 @@ static int hier14(value *lval1)
          *     earlier) so the dependent should always be found
          */
         if (sym1->dim.array.length!=sym2->dim.array.length)
-          error(47);    /* array sizes must match */
+          sc_error(47);    /* array sizes must match */
         else
           check_index_tagmismatch(sym2->name,sym1->x.tags.index,sym2->x.tags.index,TRUE,0);
       } /* for */
@@ -1102,7 +1102,7 @@ static int hier14(value *lval1)
   } else {
     /* left operand is not an array, right operand should then not be either */
     if (lval2.ident==iARRAY || lval2.ident==iREFARRAY)
-      error(6);         /* must be assigned to an array */
+      sc_error(6);         /* must be assigned to an array */
   } /* if */
   /* check if the previously assigned value was used (it's important to do this
    * before generating the code for storing the value into the variable, as the latter
@@ -1111,7 +1111,7 @@ static int hier14(value *lval1)
   if (oper==NULL && lval3.sym->vclass==sLOCAL && (lval3.sym->usage & uASSIGNED)!=0
       && lval3.sym->assignlevel>=pc_nestlevel) {
     errorset(sSETPOS,lval3.sym->lnumber);
-    error(240,lval3.sym->name);     /* assigned/modified value is never used */
+    sc_error(240,lval3.sym->name);     /* assigned/modified value is never used */
     errorset(sSETPOS,-1);
   } /* if */
   /* store the expression result and mark the lvalue as modified */
@@ -1152,7 +1152,7 @@ static int hier13(value *lval)
       rvalue(lval);
     } else if (lval->ident==iCONSTEXPR) {
       ldconst(lval->constval,sPRI);
-      error(lval->constval ? 206 : 205);        /* redundant test */
+      sc_error(lval->constval ? 206 : 205);        /* redundant test */
     } else {
       checkfunction(lval);      /* if the test is a function, that function
                                  * should return a value */
@@ -1196,10 +1196,10 @@ static int hier13(value *lval)
     array2= (lval2.ident==iARRAY || lval2.ident==iREFARRAY);
     if (array1 && !array2) {
       char *ptr=(lval->sym!=NULL) ? lval->sym->name : "-unknown-";
-      error(33,ptr);            /* array must be indexed */
+      sc_error(33,ptr);            /* array must be indexed */
     } else if (!array1 && array2) {
       char *ptr=(lval2.sym!=NULL) ? lval2.sym->name : "-unknown-";
-      error(33,ptr);            /* array must be indexed */
+      sc_error(33,ptr);            /* array must be indexed */
     } /* if */
     /* ??? if both are arrays, should check dimensions */
     check_tagmismatch(lval->tag,lval2.tag,FALSE,-1); /* tagname mismatch ('true' and 'false' expressions) */
@@ -1308,13 +1308,13 @@ static int hier2(value *lval)
   switch (tok) {
   case tINC:                    /* ++lval */
     if (!hier2(lval))
-      return error(22);         /* must be lvalue */
+      return sc_error(22);         /* must be lvalue */
     assert(lval->sym!=NULL);
     if ((lval->sym->usage & uCONST)!=0)
-      return error(22);         /* assignment to const argument */
+      return sc_error(22);         /* assignment to const argument */
     if (!check_userop(user_inc,lval->tag,0,1,lval,&lval->tag)) {
       if (lval->tag==BOOLTAG)
-        error(247,"++",str_w247unary);  /* use of operator "++" on a "bool:" value */
+        sc_error(247,"++",str_w247unary);  /* use of operator "++" on a "bool:" value */
       inc(lval);                /* increase variable first */
     } /* if */
     rvalue(lval);               /* and read the result into PRI */
@@ -1323,13 +1323,13 @@ static int hier2(value *lval)
     return FALSE;               /* result is no longer lvalue */
   case tDEC:                    /* --lval */
     if (!hier2(lval))
-      return error(22);         /* must be lvalue */
+      return sc_error(22);         /* must be lvalue */
     assert(lval->sym!=NULL);
     if ((lval->sym->usage & uCONST)!=0)
-      return error(22);         /* assignment to const argument */
+      return sc_error(22);         /* assignment to const argument */
     if (!check_userop(user_dec,lval->tag,0,1,lval,&lval->tag)) {
       if (lval->tag==BOOLTAG)
-        error(247,"--",str_w247unary);  /* use of operator "--" on a "bool:" value */
+        sc_error(247,"--",str_w247unary);  /* use of operator "--" on a "bool:" value */
       dec(lval);                /* decrease variable first */
     } /* if */
     rvalue(lval);               /* and read the result into PRI */
@@ -1344,7 +1344,7 @@ static int hier2(value *lval)
     if (lval->ident==iVARIABLE || lval->ident==iARRAYCELL)
       lval->ident=iEXPRESSION;
     if (lval->tag==BOOLTAG)
-      error(makelong(247,3),"~",str_w247unary,"!"); /* use of operator "~" on a "bool:" value; did you mean to use operator "!"? */
+      sc_error(makelong(247,3),"~",str_w247unary,"!"); /* use of operator "~" on a "bool:" value; did you mean to use operator "!"? */
     return FALSE;
   case '!':                     /* ! (logical negate) */
     if (hier2(lval))
@@ -1390,7 +1390,7 @@ static int hier2(value *lval)
       if (lval->ident==iVARIABLE || lval->ident==iARRAYCELL)
         lval->ident=iEXPRESSION;
       if (lval->tag==BOOLTAG)
-        error(makelong(247,3),"-",str_w247unary,"!"); /* use of operator "-" on a "bool:" value; did you mean to use operator "!"? */
+        sc_error(makelong(247,3),"-",str_w247unary,"!"); /* use of operator "-" on a "bool:" value; did you mean to use operator "!"? */
     } /* if */
     return FALSE;
   case tLABEL:                  /* tagname override */
@@ -1422,7 +1422,7 @@ static int hier2(value *lval)
       /* the symbol is defined after the point of its use,
          so the compiler can't know its address yet
        */
-      return error(17,st);      /* undefined symbol (don't suggest other symbols) */
+      return sc_error(17,st);      /* undefined symbol (don't suggest other symbols) */
     } /* if */
     /* Mark the symbol as read, so the compiler won't throw it away
      * if it's only indirectly used from "__addressof" */
@@ -1445,7 +1445,7 @@ static int hier2(value *lval)
       lval->constval=sym->addr;
       if (sym->ident==iFUNCTN) {
         if ((sym->usage & uNATIVE)!=0)
-          error(1,allowed_sym_types,sc_tokens[teNATIVE-tFIRST]);
+          sc_error(1,allowed_sym_types,sc_tokens[teNATIVE-tFIRST]);
         break;
       } else if (sym->ident==iARRAY || sym->ident==iREFARRAY) {
         cell arrayidx=0,numoffsets=0,offsmul=1;
@@ -1460,7 +1460,7 @@ static int hier2(value *lval)
               if (findconst(idxname,&cmptag)==NULL)
                 error_suggest(80,idxname,NULL,estSYMBOL,esfCONST);  /* unknown symbol, or non-constant */
               else if (cmptag>1)
-                error(91,idxname);                                  /* ambiguous constant */
+                sc_error(91,idxname);                                  /* ambiguous constant */
             } else {
               int index,ident;
               cell cidx;
@@ -1468,7 +1468,7 @@ static int hier2(value *lval)
               ident=expression(&val,&tag,NULL,TRUE);
               stgdel(index,cidx);       /* scratch generated code */
               if (ident!=iCONSTEXPR)
-                error(8);               /* must be constant expression */
+                sc_error(8);               /* must be constant expression */
             } /* if */
             numoffsets+=offsmul;
             offsmul*=subsym->dim.array.length;
@@ -1478,7 +1478,7 @@ static int hier2(value *lval)
           needtoken(']');
         } /* for */
         if (level>sym->dim.array.level+1)
-          error(28,sym->name);    /* invalid subscript */
+          sc_error(28,sym->name);    /* invalid subscript */
         while (subsym!=NULL) {
           numoffsets+=offsmul;
           offsmul*=subsym->dim.array.length;
@@ -1490,7 +1490,7 @@ static int hier2(value *lval)
       } /* if */
       break;
     case iCONSTEXPR:
-      error(1,allowed_sym_types,sc_tokens[teNUMERIC-tFIRST]);
+      sc_error(1,allowed_sym_types,sc_tokens[teNUMERIC-tFIRST]);
       break;
     default:
       assert(0);
@@ -1498,7 +1498,7 @@ static int hier2(value *lval)
     while (paranthese--)
       needtoken(')');
     if (strchr((char*)pline,PREPROC_TERM)!=NULL)
-      return error(93); /* "__addressof" operator is invalid in preprocessor directives */
+      return sc_error(93); /* "__addressof" operator is invalid in preprocessor directives */
     return FALSE;
   } /* case */
   case tDEFINED:
@@ -1561,9 +1561,9 @@ static int hier2(value *lval)
     if (sym==NULL)
       return error_suggest(17,st,NULL,estSYMBOL,esfVARCONST);   /* undefined symbol */
     if (sym->ident==iCONSTEXPR)
-      error(39);                /* constant symbol has no size */
+      sc_error(39);                /* constant symbol has no size */
     else if (sym->ident==iFUNCTN || sym->ident==iREFFUNC)
-      error(72);                /* "function" symbol has no size */
+      sc_error(72);                /* "function" symbol has no size */
     else if ((sym->usage & uDEFINE)==0)
       return error_suggest(17,st,NULL,estSYMBOL,esfVARCONST);   /* undefined symbol (symbol is in the table, but it is "used" only) */
     clear_value(lval);
@@ -1582,20 +1582,20 @@ static int hier2(value *lval)
           if ((idxsym=findconst(idxname,&cmptag))==NULL)
             error_suggest(80,idxname,NULL,estSYMBOL,esfCONST);  /* unknown symbol, or non-constant */
           else if (cmptag>1)
-            error(91,idxname);  /* ambiguous constant */
+            sc_error(91,idxname);  /* ambiguous constant */
         } /* if */
         needtoken(']');
         if (subsym!=NULL)
           subsym=subsym->child;
       } /* for */
       if (level>sym->dim.array.level+1)
-        error(28,sym->name);  /* invalid subscript */
+        sc_error(28,sym->name);  /* invalid subscript */
       else if (level==sym->dim.array.level+1)
         lval->constval= (idxsym!=NULL && idxsym->dim.array.length>0) ? idxsym->dim.array.length : 1;
       else
         lval->constval=array_levelsize(sym,level);
       if (lval->constval==0 && strchr((char *)lptr,PREPROC_TERM)==NULL)
-        error(224,sym->name);          /* indeterminate array size in "sizeof" expression */
+        sc_error(224,sym->name);          /* indeterminate array size in "sizeof" expression */
     } /* if */
     ldconst(lval->constval,sPRI);
     while (paranthese--)
@@ -1634,14 +1634,14 @@ static int hier2(value *lval)
           if ((idxsym=findconst(idxname,&cmptag))==NULL)
             error_suggest(80,idxname,NULL,estSYMBOL,esfCONST);  /* unknown symbol, or non-constant */
           else if (cmptag>1)
-            error(91,idxname);  /* ambiguous constant */
+            sc_error(91,idxname);  /* ambiguous constant */
         } /* if */
         needtoken(']');
         if (subsym!=NULL)
           subsym=subsym->child;
       } /* for */
       if (level>sym->dim.array.level+1)
-        error(28,sym->name);  /* invalid subscript */
+        sc_error(28,sym->name);  /* invalid subscript */
       else if (level==sym->dim.array.level+1 && idxsym!=NULL)
         tag=idxsym->x.tags.index;
     } /* if */
@@ -1718,10 +1718,10 @@ static int hier2(value *lval)
       switch (tok) {
       case tINC:                /* lval++ */
         if (!lvalue)
-          return error(22);     /* must be lvalue */
+          return sc_error(22);     /* must be lvalue */
         assert(lval->sym!=NULL);
         if ((lval->sym->usage & uCONST)!=0)
-          return error(22);     /* assignment to const argument */
+          return sc_error(22);     /* assignment to const argument */
         /* on incrementing array cells, the address in PRI must be saved for
          * incremening the value, whereas the current value must be in PRI
          * on exit.
@@ -1734,7 +1734,7 @@ static int hier2(value *lval)
           swap1();              /* save PRI on the stack, restore address in PRI */
         if (!check_userop(user_inc,lval->tag,0,1,lval,&lval->tag)) {
           if (lval->tag==BOOLTAG)
-            error(247,"++",str_w247unary);  /* use of operator "++" on a "bool:" value */
+            sc_error(247,"++",str_w247unary);  /* use of operator "++" on a "bool:" value */
           inc(lval);            /* increase variable afterwards */
         } /* if */
         if (saveresult)
@@ -1744,10 +1744,10 @@ static int hier2(value *lval)
         return FALSE;           /* result is no longer lvalue */
       case tDEC:                /* lval-- */
         if (!lvalue)
-          return error(22);     /* must be lvalue */
+          return sc_error(22);     /* must be lvalue */
         assert(lval->sym!=NULL);
         if ((lval->sym->usage & uCONST)!=0)
-          return error(22);     /* assignment to const argument */
+          return sc_error(22);     /* assignment to const argument */
         saveresult= (lval->ident==iARRAYCELL || lval->ident==iARRAYCHAR);
         if (saveresult)
           pushreg(sPRI);        /* save address in PRI */
@@ -1756,7 +1756,7 @@ static int hier2(value *lval)
           swap1();              /* save PRI on the stack, restore address in PRI */
         if (!check_userop(user_dec,lval->tag,0,1,lval,&lval->tag)) {
           if (lval->tag==BOOLTAG)
-            error(247,"--",str_w247unary);  /* use of operator "--" on a "bool:" value */
+            sc_error(247,"--",str_w247unary);  /* use of operator "--" on a "bool:" value */
           dec(lval);            /* decrease variable afterwards */
         } /* if */
         if (saveresult)
@@ -1815,7 +1815,7 @@ restart:
       /* we do not have a valid symbol and we appear not to have read a valid
        * symbol name (so it is unlikely that we would have read a name of an
        * undefined symbol) */
-      error(29);                /* expression error, assumed 0 */
+      sc_error(29);                /* expression error, assumed 0 */
       lexpush();                /* analyse '(', '{' or '[' again later */
       return FALSE;
     } /* if */
@@ -1823,13 +1823,13 @@ restart:
       int invsubscript=FALSE;
       close = (char)((tok=='[') ? ']' : '}');
       if (sym==NULL) {  /* sym==NULL if lval is a constant or a literal */
-        error(28,"<no variable>");  /* cannot subscript */
+        sc_error(28,"<no variable>");  /* cannot subscript */
         invsubscript=TRUE;
       } else if (sym->ident!=iARRAY && sym->ident!=iREFARRAY) {
         error_suggest(28,sym->name,NULL,estSYMBOL,esfARRAY);/* cannot subscript, variable is not an array */
         invsubscript=TRUE;
       } else if (sym->dim.array.level>0 && close!=']') {
-        error(51);      /* invalid subscript, must use [ ] */
+        sc_error(51);      /* invalid subscript, must use [ ] */
         invsubscript=TRUE;
       } /* if */
       if (pc_loopcond!=0) {
@@ -1852,7 +1852,7 @@ restart:
       if (hier14(&lval2))       /* create expression for the array index */
         rvalue(&lval2);
       if (lval2.ident==iARRAY || lval2.ident==iREFARRAY)
-        error(33,lval2.sym->name);      /* array must be indexed */
+        sc_error(33,lval2.sym->name);      /* array must be indexed */
       needtoken(close);
       if (invsubscript) {
         /* parse the next index if this is not the lowest array dimension */
@@ -1876,7 +1876,7 @@ restart:
         if (close==']') {
           /* normal array index */
           if (lval2.constval<0 || (sym->dim.array.length!=0 && sym->dim.array.length<=lval2.constval))
-            error(32,sym->name);        /* array index out of bounds */
+            sc_error(32,sym->name);        /* array index out of bounds */
           if (lval2.constval!=0) {
             /* don't add offsets for zero subscripts */
             #if PAWN_CELL_SIZE==16
@@ -1895,7 +1895,7 @@ restart:
             if (lval2.constval<0
                 || (sym->dim.array.length!=0
                     && sym->dim.array.length*((8*sizeof(cell))/sCHARBITS)<=(ucell)lval2.constval))
-            error(32,sym->name);        /* array index out of bounds */
+            sc_error(32,sym->name);        /* array index out of bounds */
           if (lval2.constval!=0) {
             /* don't add offsets for zero subscripts */
             #if sCHARBITS==16
@@ -2001,16 +2001,16 @@ restart:
            */
           sym=fetchfunc(lastsymbol,0);
           if (sym==NULL)
-            error(103); /* insufficient memory */
+            sc_error(103); /* insufficient memory */
           markusage(sym,uREAD);
         } else {
-          return error(12);           /* invalid function call */
+          return sc_error(12);           /* invalid function call */
         } /* if */
       } else if ((sym->usage & uMISSING)!=0) {
         char symname[2*sNAMEMAX+16];  /* allow space for user defined operators */
         char *ptr= (sym->documentation!=NULL) ? sym->documentation : "";
         funcdisplayname(symname,sym->name);
-        error(4,symname,ptr);         /* function not defined */
+        sc_error(4,symname,ptr);         /* function not defined */
       } /* if */
       callfunction(sym,lval1,TRUE);
       return FALSE;             /* result of function call is no lvalue */
@@ -2025,7 +2025,7 @@ restart:
       lval1->ident=iEXPRESSION;
       lval1->constval=0;
       lval1->tag=0;
-      error(76);                /* invalid function call, or syntax error */
+      sc_error(76);                /* invalid function call, or syntax error */
     } /* if */
     return FALSE;
   } /* if */
@@ -2093,7 +2093,7 @@ static int primary(value *lval)
     /* first look for a local variable */
     if ((sym=findloc(st))!=NULL) {
       if (sym->ident==iLABEL) {
-        error(29);          /* expression error, assumed 0 */
+        sc_error(29);          /* expression error, assumed 0 */
         ldconst(0,sPRI);    /* load 0 */
         return FALSE;       /* return 0 for labels (expression error) */
       } /* if */
@@ -2147,7 +2147,7 @@ static int primary(value *lval)
          * its own error instead of "undefined symbol". A user symbol
          * with this name never reaches here: it was found above.
          */
-        error(117,"can only be used as the last argument of a call to a variadic function");
+        sc_error(117,"can only be used as the last argument of a call to a variadic function");
         ldconst(0,sPRI);
         lval->ident=iEXPRESSION;
         return FALSE;
@@ -2160,7 +2160,7 @@ static int primary(value *lval)
       assert(sc_status==statFIRST);
       sym=fetchfunc(st,0);
       if (sym==NULL)
-        error(103);     /* insufficient memory */
+        sc_error(103);     /* insufficient memory */
     } /* if */
     assert(sym!=NULL);
     assert(sym->ident==iFUNCTN || sym->ident==iREFFUNC);
@@ -2171,7 +2171,7 @@ static int primary(value *lval)
   } /* if */
   lexpush();            /* push the token, it is analyzed by constant() */
   if (!constant(lval)) {
-    error(29);          /* expression error, assumed 0 */
+    sc_error(29);          /* expression error, assumed 0 */
     ldconst(0,sPRI);    /* load 0 */
   } /* if */
   return FALSE;         /* return 0 for constants (or errors) */
@@ -2302,7 +2302,7 @@ static int nesting=0;
   /* check whether we are inside a function */
   if (curfunc==NULL) {
     /* functions cannot be called at global scope */
-    error(29); /* invalid expression, assumed zero */
+    sc_error(29); /* invalid expression, assumed zero */
     return;
   } /* if */
   if (pc_loopcond!=0) {
@@ -2321,7 +2321,7 @@ static int nesting=0;
      */
     retsize=(int)array_totalsize(symret);
     if (retsize<=0) {
-      error(92,sym->name);
+      sc_error(92,sym->name);
     } /* if */
     modheap(retsize*sizeof(cell));/* address is in ALT */
     pushreg(sALT);                /* pass ALT as the last (hidden) parameter */
@@ -2342,7 +2342,7 @@ static int nesting=0;
 
   if ((sym->flags & flagDEPRECATED)!=0) {
     char *ptr= (sym->documentation!=NULL) ? sym->documentation : "";
-    error(234,sym->name,ptr);   /* deprecated (probably a native function) */
+    sc_error(234,sym->name,ptr);   /* deprecated (probably a native function) */
   } /* if */
 
   /* run through the arguments */
@@ -2376,7 +2376,7 @@ static int nesting=0;
         /* an argument after "__args__": the forwarded extras have no
          * fixed position, so nothing may follow them
          */
-        error(117,"must be the last argument in the call");
+        sc_error(117,"must be the last argument in the call");
         forwardargserr=TRUE;
       } /* if */
       if (matchtoken('.')) {
@@ -2387,14 +2387,14 @@ static int nesting=0;
           lexstr="";
         argpos=findnamedarg(arg,lexstr);
         if (argpos<0) {
-          error(17,lexstr);       /* undefined symbol */
+          sc_error(17,lexstr);       /* undefined symbol */
           break;                  /* exit loop, argpos is invalid */
         } /* if */
         needtoken('=');
         argidx=argpos;
       } else {
         if (namedparams)
-          error(44);   /* positional parameters must precede named parameters */
+          sc_error(44);   /* positional parameters must precede named parameters */
         argpos=nargs;
       } /* if */
       /* the number of arguments this was already checked at the declaration
@@ -2402,7 +2402,7 @@ static int nesting=0;
        * argument list
        */
       if (argpos>=sMAXARGS) {
-        error(45);                /* too many function arguments */
+        sc_error(45);                /* too many function arguments */
         break;
       } /* if */
       /* "__args__" forwards every extra argument the current function
@@ -2425,13 +2425,13 @@ static int nesting=0;
         forwardargs=TRUE;
         callerfixed=varargs_index(curfunc->dim.arglist);
         if(callerfixed<0)
-          error(117,"can only be used inside a variadic function");
+          sc_error(117,"can only be used inside a variadic function");
         if(calleefixed<0)
-          error(117,"can only be forwarded to a variadic function");
+          sc_error(117,"can only be forwarded to a variadic function");
         if(namedparams)
-          error(117,"cannot be used with named parameters");
+          sc_error(117,"cannot be used with named parameters");
         if(!namedparams && calleefixed>=0 && argidx<calleefixed)
-          error(117,"must come after all fixed arguments of the called function");
+          sc_error(117,"must come after all fixed arguments of the called function");
         /* the tags of the forwarded extras are only known from the
          * current function's "..." declaration; check each of them
          * against the callee's list, like an explicit extra would
@@ -2461,13 +2461,13 @@ static int nesting=0;
       } else {
       stgmark((char)(sEXPRSTART+argpos));/* mark beginning of new expression in stage */
       if (arglist[argpos]!=ARG_UNHANDLED)
-        error(58);                /* argument already set */
+        sc_error(58);                /* argument already set */
       if (matchtoken('_')) {
         arglist[argpos]=ARG_IGNORED;  /* flag argument as "present, but ignored" */
         if (arg[argidx].ident==0 || arg[argidx].ident==iVARARGS) {
-          error(202);             /* argument count mismatch */
+          sc_error(202);             /* argument count mismatch */
         } else if (!arg[argidx].hasdefault) {
-          error(34,nargs+1);      /* argument has no default value */
+          sc_error(34,nargs+1);      /* argument has no default value */
         } /* if */
         if (arg[argidx].ident!=0 && arg[argidx].ident!=iVARARGS)
           argidx++;
@@ -2491,7 +2491,7 @@ static int nesting=0;
         assert(sc_status==statFIRST || arg[argidx].ident==0 || arg[argidx].tags!=NULL);
         switch (arg[argidx].ident) {
         case 0:
-          error(202);             /* argument count mismatch */
+          sc_error(202);             /* argument count mismatch */
           break;
         case iVARARGS:
           /* always pass by reference */
@@ -2501,7 +2501,7 @@ static int nesting=0;
               /* treat a "const" variable passed to a function with a non-const
                * "variable argument list" as a constant here */
               if (!lvalue) {
-                error(22);        /* need lvalue */
+                sc_error(22);        /* need lvalue */
               } else {
                 rvalue(&lval);    /* get value in PRI */
                 setheap_pri();    /* address of the value on the heap in PRI */
@@ -2538,7 +2538,7 @@ static int nesting=0;
         case iVARIABLE:
           if (lval.ident==iLABEL || lval.ident==iFUNCTN || lval.ident==iREFFUNC
               || lval.ident==iARRAY || lval.ident==iREFARRAY)
-            error(35,argidx+1);   /* argument type mismatch */
+            sc_error(35,argidx+1);   /* argument type mismatch */
           if (lvalue)
             rvalue(&lval);        /* get value (direct or indirect) */
           /* otherwise, the expression result is already in PRI */
@@ -2551,9 +2551,9 @@ static int nesting=0;
           break;
         case iREFERENCE:
           if (!lvalue || lval.ident==iARRAYCHAR)
-            error(35,argidx+1);   /* argument type mismatch */
+            sc_error(35,argidx+1);   /* argument type mismatch */
           if (lval.sym!=NULL && (lval.sym->usage & uCONST)!=0 && (arg[argidx].usage & uCONST)==0)
-            error(35,argidx+1);   /* argument type mismatch */
+            sc_error(35,argidx+1);   /* argument type mismatch */
           if (lval.ident==iVARIABLE || lval.ident==iREFERENCE) {
             if (lvalue) {
               assert(lval.sym!=NULL);
@@ -2576,25 +2576,25 @@ static int nesting=0;
           if (lval.ident!=iARRAY && lval.ident!=iREFARRAY
               && lval.ident!=iARRAYCELL)
           {
-            error(35,argidx+1);   /* argument type mismatch */
+            sc_error(35,argidx+1);   /* argument type mismatch */
             break;
           } /* if */
           if (lval.sym!=NULL && (lval.sym->usage & uCONST)!=0 && (arg[argidx].usage & uCONST)==0)
-            error(35,argidx+1); /* argument type mismatch */
+            sc_error(35,argidx+1); /* argument type mismatch */
           /* Verify that the dimensions match with those in arg[argidx].
            * A literal array always has a single dimension.
            * An iARRAYCELL parameter is also assumed to have a single dimension.
            */
           if (lval.sym==NULL || lval.ident==iARRAYCELL) {
             if (arg[argidx].numdim!=1) {
-              error(48);        /* array dimensions must match */
+              sc_error(48);        /* array dimensions must match */
             } else {
               if (lval.sym==NULL && (arg[argidx].usage & uCONST)==0)
-                    error(239);
+                    sc_error(239);
               if (arg[argidx].dim[0]!=0) {
                 assert(arg[argidx].dim[0]>0);
                 if (lval.ident==iARRAYCELL) {
-                  error(47);        /* array sizes must match */
+                  sc_error(47);        /* array sizes must match */
                 } else {
                   assert(lval.constval!=0); /* literal array must have a size */
                   /* A literal array must have exactly the same size as the
@@ -2603,7 +2603,7 @@ static int nesting=0;
                    */
                   if ((lval.constval>0 && arg[argidx].dim[0]!=lval.constval)
                     || (lval.constval<0 && arg[argidx].dim[0]<-lval.constval))
-                    error(47);      /* array sizes must match */
+                    sc_error(47);      /* array sizes must match */
                 } /* if */
               } /* if */
             } /* if */
@@ -2620,14 +2620,14 @@ static int nesting=0;
             short level=0;
             assert(sym!=NULL);
             if (sym->dim.array.level+1!=arg[argidx].numdim)
-              error(48);          /* array dimensions must match */
+              sc_error(48);          /* array dimensions must match */
             /* the lengths for all dimensions must match, unless the dimension
              * length was defined at zero (which means "undefined")
              */
             while (sym->dim.array.level>0) {
               assert(level<sDIMEN_MAX);
               if (arg[argidx].dim[level]!=0 && sym->dim.array.length!=arg[argidx].dim[level])
-                error(47);        /* array sizes must match */
+                sc_error(47);        /* array sizes must match */
               else
                 check_index_tagmismatch(sym->name,arg[argidx].idxtag[level],sym->x.tags.index,TRUE,0);
               append_constval(&arrayszlst,arg[argidx].name,sym->dim.array.length,level);
@@ -2639,7 +2639,7 @@ static int nesting=0;
             assert(level<sDIMEN_MAX);
             assert(sym!=NULL);
             if (arg[argidx].dim[level]!=0 && sym->dim.array.length!=arg[argidx].dim[level])
-              error(47);          /* array sizes must match */
+              sc_error(47);          /* array sizes must match */
             else
               check_index_tagmismatch(sym->name,arg[argidx].idxtag[level],sym->x.tags.index,TRUE,0);
             append_constval(&arrayszlst,arg[argidx].name,sym->dim.array.length,level);
@@ -2677,7 +2677,7 @@ static int nesting=0;
             cell skipval;
             char *skipstr;
             int skiptok;
-            error(117,"must be the last argument in the call");
+            sc_error(117,"must be the last argument in the call");
             forwardargserr=TRUE;
             close=TRUE;
             while(freading) {
@@ -2711,7 +2711,7 @@ static int nesting=0;
             cell skipval;
             char *skipstr;
             int skiptok;
-            error(117,"must be the last argument in the call");
+            sc_error(117,"must be the last argument in the call");
             forwardargserr=TRUE;
             while(freading) {
               skiptok=lex(&skipval,&skipstr);
@@ -2780,7 +2780,7 @@ static int nesting=0;
       markexpr(sPARM,NULL,0);   /* mark the end of a sub-expression */
       nest_stkusage++;
     } else {
-      error(202,argidx);        /* argument count mismatch */
+      sc_error(202,argidx);        /* argument count mismatch */
     } /* if */
     if (arglist[argidx]==ARG_UNHANDLED)
       nargs++;
@@ -2808,7 +2808,7 @@ static int nesting=0;
       if (asz!=NULL) {
         array_sz=asz->value;
         if (array_sz==0)
-          error(224,arg[argidx].name);    /* indeterminate array size in "sizeof" expression */
+          sc_error(224,arg[argidx].name);    /* indeterminate array size in "sizeof" expression */
       } else {
         array_sz=1;
       } /* if */
@@ -2951,7 +2951,7 @@ static int constant(value *lval)
   tok=lex(&val,&st);
   if (tok==tSYMBOL && (sym=findconst(st,&cmptag))!=NULL) {
     if (cmptag>1)
-      error(91,sym->name);  /* ambiguity: multiple matching constants (different tags) */
+      sc_error(91,sym->name);  /* ambiguity: multiple matching constants (different tags) */
     lval->constval=sym->addr;
     ldconst(lval->constval,sPRI);
     lval->ident=iCONSTEXPR;
@@ -2987,7 +2987,7 @@ static int constant(value *lval)
       ident=expression(&item,&tag,NULL,FALSE);
       stgdel(index,cidx);       /* scratch generated code */
       if (ident!=iCONSTEXPR)
-        error(8);               /* must be constant expression */
+        sc_error(8);               /* must be constant expression */
       if (lasttag<0)
         lasttag=tag;
       else
