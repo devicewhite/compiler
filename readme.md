@@ -1,129 +1,836 @@
-# Pawn Community Compiler
+# Neon Pawn Compiler
 
-[![Build Status][build_status_linux]][build_linux]
-[![Build Status - Windows][build_status_win]][build_win]
+[![Tests](https://github.com/devicewhite/compiler/actions/workflows/tests.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/tests.yml)
+[![Integration (open.mp server)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml)
+[![Simulated server](https://github.com/devicewhite/compiler/actions/workflows/simserver.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/simserver.yml)
+[![Release binaries](https://github.com/devicewhite/compiler/actions/workflows/release.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/release.yml)
 
-## What
+Neon is a fork of the
+[open.mp Pawn compiler](https://github.com/openmultiplayer/compiler)
+that adds native hooking to the language: `hookfn` for functions,
+`hookcb` for callbacks, `__args__` for variadic forwarding, a
+`#module` directive for generated names, and its own version
+constants. Everything else is the upstream compiler, unchanged.
 
-This is a modified version of the Pawn 3.2.3664 compiler with many bug fixes and
-enhancements.
+Current version: **Neon 1.4.6.35** on top of **Pawn 3.10.11**.
 
-This project was originally started by Zeex but on 2017-12-31, the project was
-taken over by some members of the SA:MP community. Zeex still contributes to the
-project, along with the [Compiler Team][team].
+## Compatibility
 
-The original readme is available [here][original_readme]
+Neon is deliberately boring about compatibility:
 
-## Why
+| Thing | Value |
+|---|---|
+| Pawn version reported | 3.10.11 (`__Pawn` = `0x030A`, `__PawnBuild` = 11) |
+| AMX file format | unchanged (`file_ver` 8, `amx_ver` 8, 32-bit cells in the release builds) |
+| Server | the output runs on open.mp / SA-MP servers as usual; the server cannot tell which compiler produced the `.amx` |
+| Existing code | code that compiled with the official 3.10.11 compiles with Neon; the new syntax is additive |
+| Includes | includes that gate features on `__Pawn`/`__PawnBuild` see exactly the official values |
 
-This project exists to:
+The Pawn version never moves for Neon additions. Includes that need
+to detect Neon use the Neon version constants (see
+[Version constants](#version-constants-and-feature-detection)).
 
-- Fix known bugs with the original compiler
-- Provide a better development experience for the SA:MP community
+## Quick start
 
-If you find a problem, you can [open an issue][issues] and contributors can work
-on a fix. This isn't true with the original compiler that comes with the SA:MP
-server distribution.
+```pawn
+#pragma rational Float
 
-There are also new features that enhance the development experience, such as
-telling you which tags are involved in a "tag mismatch" or showing you where
-that pesky "symbol is never used" is actually declared.
+native printf(const format[], {Float,_}:...);
+native bool:SendClientMessage(playerid, color, const message[]);
 
-There are plenty of features and fixes that are documented, see below for links:
+forward OnPlayerConnect(playerid);
 
-- [Known compiler bugs][bugs] contains a list of bugs that the team are aware of
-  with their status.
+// Prefix every server print. __args__ forwards the extra
+// arguments to the previous owner of printf.
+hookfn printf(const format[], {Float,_}:...)
+{
+    return printf(format, __args__);
+}
 
-- [What's new][new] contains features and other notable changes.
+// First callback link: log, then hand over to the next link.
+hookcb OnPlayerConnect(playerid)
+{
+    printf("[connect] player %d is connecting", playerid);
+    return OnPlayerConnect(playerid);
+}
 
-- [Release notes][releases] list of all official releases of the compiler
-  binaries.
+// The public definition is the end of the chain.
+public OnPlayerConnect(playerid)
+{
+    SendClientMessage(playerid, 0xFFFFFFFF, "Welcome!");
+    return 1;
+}
 
-## How to Use
+main()
+{
+    printf("Neon %d.%d.%d.%d", __neon_major__, __neon_minor__,
+           __neon_patch__, __neon_build__);
+}
+```
 
-Binary packages can be downloaded from [Releases][releases], see the below
-sections for platform-specific installation instructions.
+That is the whole idea: hooks are written where they belong, the
+compiler builds the chain, and there is no ALS renaming, no
+re-including an include between hooks, and no runtime patching of
+the AMX.
 
-**Note:** You will _probably_ get warnings/errors/fatals when you first build
-with this compiler — you need to add the `-Z` flag to your build configuration
-or add `#pragma compat`. See [this page][compat] for more information.
+## Additions
 
-You can also get the latest development binaries for Windows on
-[AppVeyor][artifacts]. This archive is built automatically on every Git commit
-and can be pretty unstable, so use at your own risk.
+### `hookfn` — hook a function
 
-### Windows
+`hookfn` (also spelled `hook function`) hooks a native, stock, or
+normal function. Each hook becomes a new link in front of the
+previous owner of the name:
 
-If you just use an editor configured to run `pawncc` such as Pawno, Sublime Text
-or VS Code you can simply delete your existing `pawncc.exe` and replace it with
-the new one.
+- Calls **below** a hook in the source text go to that hook. Calls
+  above it still go to the previous owner. Including a file
+  inherits the hook state at the point of inclusion.
+- Inside a hook body, calling the target name calls the
+  **previous** link — or the original function if this is the
+  first hook. It never recurses into itself.
+- Not calling the previous owner replaces the function entirely
+  for everything below the hook.
+- The hook signature must match the target: parameter count,
+  order, tags, `const`, references, array dimensions, variadic
+  marker, and defaults are checked (error 097). Parameter names
+  may differ.
+- A variadic tag list may **narrow** but never widen: a hook
+  declared `{Float,_}:...` may hook a target declared
+  `{Float,Fixed,_}:...`, because everything the hook accepts is
+  accepted by the target. The reverse is error 097.
+- Hooking a callback with `hookfn` is error 099; use `hookcb`.
 
-Download the ZIP archive and extract `pawnc.dll`, `pawncc.exe`,
-`pawndisasmsm.exe` to your original `pawncc` directory. If you use Pawno, this
-will be in the `pawno/` folder that's inside your server directory.
+```pawn
+native printf(const format[], {Float,_}:...);
 
-### openSUSE
+stock GetPrice()
+{
+    return 100;
+}
 
-There is an installation package available for openSUSE users so that you
-can easily install the latest compiler on your distribution. Please follow
-these steps:
+// Defined before the hook: still sees the original.
+stock PriceBefore()
+{
+    return GetPrice();
+}
 
-1.  Go to https://build.opensuse.org/package/show/home:mschnitzer:pawncc/pawncc
-2.  On the right side, select your distribution (only if it's not disabled!)
-3.  Click "Go to download repository"
-4.  Copy the link and enter in sudo mode in your shell:
-    `zypper ar $COPIED_LINK home:mschnitzer:pawncc`
-5.  Again as root, type: `zypper ref`
-6.  Install the package with `zypper in pawncc`
-7.  Run `pawncc` in your shell to test if it's working
+hookfn GetPrice()
+{
+    // GetPrice() here is the previous owner.
+    return GetPrice() + 10;
+}
 
-The download repository for openSUSE does provide older versions as well (oldest
-version: 3.10.7). Just install the version you like (e.g.:
-`zypper in pawncc-3.10.8` and run it via `$ pawncc-3.10.8 -Z -O3 [...]`).
-Parallel installation is supported.
+hook function GetPrice()
+{
+    return GetPrice() + 100;
+}
 
-### With sampctl
+// Defined after both hooks: sees the second link.
+stock PriceAfter()
+{
+    return GetPrice();
+}
 
-If you are a [sampctl][sampctl] user, you are already using this compiler!
+main()
+{
+    printf("before=%d after=%d", PriceBefore(), PriceAfter());
+    // before=100 after=210
+}
+```
 
-### Building from Source
+Hooking a native works the same way, and arguments can be
+rewritten on their way through:
 
-If you are interested in contributing then please first read
-[this document][contributing] and ensure you have discussed your proposed
-changes before writing any code. Check out [this page][build_source] for
-instructions for compiling for your platform.
+```pawn
+#pragma rational Float
 
-## Background
+native printf(const format[], {Float,_}:...);
+native bool:SetPlayerPos(playerid, Float:x, Float:y, Float:z);
 
-The project was originally started as a set of patches aimed to create a
-compiler that would be compatible with the compiler used in
-[SA-MP (San Andreas Multiplayer)](http://sa-mp.com/).
+// Teleports land half a unit above the requested height.
+hookfn bool:SetPlayerPos(playerid, Float:x, Float:y, Float:z)
+{
+    printf("teleport player %d to z=%.2f", playerid, z + 0.5);
+    return SetPlayerPos(playerid, x, y, z + 0.5);
+}
 
-SA-MP uses a modified version of Pawn 3.2.3664 [1] with Windows-only
-executables, and the developers said that they lost the source code for it which
-means it can't be ported to other platforms (e.g. Linux) and newly discovered
-bugs can't be fixed. So the main goal of the project is to re-create changes
-that were previously made by the devs as well as fix all known compiler bugs.
+main()
+{
+    SetPlayerPos(0, 1958.0, -1714.0, 15.0);
+}
+```
 
-[1] It's worth noting that the version of the AMX embedded into the SA-MP server
-seems to be based on an older release of Pawn.
+#### Return classes: logic, rational, integer
 
-[build_linux]: https://travis-ci.org/pawn-lang/compiler
-[build_status_linux]: https://travis-ci.org/pawn-lang/compiler.svg?branch=master
-[build_win]: https://ci.appveyor.com/project/Southclaws/compiler/branch/master
-[build_status_win]:
-  https://ci.appveyor.com/api/projects/status/k112tbr1afrkif0n?svg=true
-[team]: https://github.com/openmultiplayer/compiler/graphs/contributors
-[original_readme]:
-  https://github.com/openmultiplayer/compiler/tree/master/readme_compuphase.txt
-[issues]: https://github.com/openmultiplayer/compiler/issues
-[bugs]: https://github.com/pawn-lang/compiler/wiki/Known-compiler-bugs
-[new]: https://github.com/pawn-lang/compiler/wiki/What's-new
-[releases]: https://github.com/openmultiplayer/compiler/releases
-[artifacts]:
-  https://ci.appveyor.com/project/Southclaws/compiler/branch/master/artifacts
-[compat]: https://github.com/pawn-lang/compiler/wiki/Compatibility-mode
-[sampctl]: https://github.com/Southclaws/sampctl
-[contributing]:
-  https://github.com/pawn-lang/compiler/tree/master/.github/CONTRIBUTING.md
-[build_source]: https://github.com/pawn-lang/compiler/wiki/Building-From-Source
+The return tag of a hook must belong to the same class as the
+target's return tag (error 098 otherwise):
+
+| Class | Tags | Rule |
+|---|---|---|
+| logic | `bool:` | only matches `bool:` |
+| rational | the tag named by `#pragma rational` (usually `Float:`) | only matches itself |
+| integer | every other tag, including the any-tag `_` | matches any integer-class tag |
+
+So an untagged hook may hook a target returning a custom tag and
+vice versa, but `bool:` never mixes with integer or rational, and
+`Float:` never mixes with either. The same rule applies to
+`hookcb`.
+
+```pawn
+#pragma rational Float
+
+native bool:IsPlayerConnected(playerid);
+
+hookfn bool:IsPlayerConnected(playerid)
+{
+    return IsPlayerConnected(playerid);
+}
+
+stock Float:GetHealth(playerid)
+{
+    #pragma unused playerid
+    return 100.0;
+}
+
+hookfn Float:GetHealth(playerid)
+{
+    return GetHealth(playerid);
+}
+
+stock Money:GetBalance(playerid)
+{
+    #pragma unused playerid
+    return Money:500;
+}
+
+// Money: is an integer-class tag, so an untagged hook matches.
+hookfn GetBalance(playerid)
+{
+    return _:GetBalance(playerid);
+}
+
+main()
+{
+    IsPlayerConnected(0);
+    GetHealth(0);
+    GetBalance(0);
+}
+```
+
+#### Composition with manual ALS / `#define`
+
+Existing manual hooking is seen and composed with, not fought:
+
+- A simple rename active at the hook (`#define SetPlayerPos my_SetPlayerPos`)
+  becomes the previous owner: the first Neon link calls
+  `my_SetPlayerPos` directly, and a later redefinition changes
+  the owner again. Chains of renames are followed to the end.
+- Manual ALS added after a Neon hook composes the same way, and
+  the next Neon hook chains on top of it.
+- A `#define` on the target that is **not** a simple rename —
+  for example a function-like macro — cannot be hooked and is
+  error 112, with a message naming the target.
+
+One practical consequence: the open.mp standard library already
+renames `printf` with a function-like macro
+(`#define printf( __printf(`), so in a gamemode that includes the
+stdlib you hook `__printf`, which is where every `printf(` call
+actually lands:
+
+```pawn
+native __printf(const format[], {Float,_}:...) = printf;
+
+hookfn __printf(const format[], {Float,_}:...)
+{
+    return __printf(format, __args__);
+}
+
+main()
+{
+    __printf("hello %d", 42);
+}
+```
+
+### `hookcb` — hook a callback
+
+`hookcb` (also spelled `hook callback`) hooks a callback. The
+callback must have a `forward` declared before the first hook
+(error 113 otherwise). The compiler generates one dispatcher,
+which is the only public function with the callback's real name;
+each hook link is a stock function, and your `public` definition
+— written before or after the hooks — becomes the substitute at
+the end of the chain.
+
+- Links run in declaration order.
+- Inside a link, calling the callback name calls the **next**
+  link, or the public substitute from the last link. Arguments
+  may be changed on the way.
+- Not calling the next link **cuts** the chain: later links and
+  the public never run, and the link's return value is the
+  callback's return value. There is no automatic combining of
+  return values; what a link returns is what the caller gets.
+- A chain does not need a public definition. Without one, the
+  last link is the end, and calling the next link from it is
+  error 114.
+- Signature and return class are checked exactly like `hookfn`
+  (errors 097 and 098).
+
+```pawn
+native printf(const format[], {Float,_}:...);
+native bool:SendClientMessage(playerid, color, const message[]);
+native bool:Ban(playerid);
+
+forward OnPlayerConnect(playerid);
+
+// Link 1: an anti-cheat gate. Player 13 never gets further.
+hookcb OnPlayerConnect(playerid)
+{
+    if (playerid == 13)
+    {
+        Ban(playerid);
+        return 0; // cut: link 2 and the public never run
+    }
+    return OnPlayerConnect(playerid);
+}
+
+// Link 2: logging.
+hook callback OnPlayerConnect(playerid)
+{
+    printf("[connect] player %d passed the gate", playerid);
+    return OnPlayerConnect(playerid);
+}
+
+// End of the chain.
+public OnPlayerConnect(playerid)
+{
+    SendClientMessage(playerid, 0xFFFFFFFF, "Welcome!");
+    return 1;
+}
+
+main()
+{
+}
+```
+
+### `__args__` — forward variadic arguments
+
+Inside any variadic function — not only hooks — `__args__` as the
+last argument of a call forwards all the extra arguments the
+current function received, verbatim and in order, to a variadic
+callee. Addresses are forwarded, so `getarg`/`setarg` in the
+callee still see the original arguments.
+
+Rules (violations are error 117):
+
+- Only inside a variadic function, only as the last argument of
+  a call, and only to a variadic function.
+- All fixed arguments of the callee must be supplied before
+  `__args__`; a missing default is not filled in for you — pass
+  `_` explicitly if you want the default.
+- Named parameters cannot be combined with `__args__`.
+- A user variable named `__args__` wins: the name is contextual,
+  not reserved.
+
+```pawn
+#pragma rational Float
+
+native printf(const format[], {Float,_}:...);
+
+// A variadic log helper that forwards everything to printf.
+stock Log(const format[], {Float,_}:...)
+{
+    printf(format, __args__);
+}
+
+// And the classic printf hook, prefixing every print.
+hookfn printf(const format[], {Float,_}:...)
+{
+    printf("[server] ");
+    return printf(format, __args__);
+}
+
+main()
+{
+    Log("player %d scored %.1f", 7, 9.5);
+    printf("ready");
+}
+```
+
+Note the textual order rule at work: `Log` is defined before the
+`printf` hook, so the `printf` inside `Log` is the original and
+its output carries no `[server]` prefix. The `printf` in `main`
+is below the hook and is prefixed.
+
+### `#module` — alias generated hook names
+
+Generated hook functions are named `<module><number>_<target>`,
+where the module defaults to the file's base name with invalid
+characters removed (`carro-forte.veh.pwn` becomes
+`carroforteveh`). The names are internal — diagnostics always
+show the name you wrote — but they count against the maximum
+symbol name length (error 095), so a long file name plus a long
+target can overflow.
+
+`#module <name>` changes the module prefix from that line to the
+next `#module` or the end of the file:
+
+```pawn
+#module bank
+
+native bool:GivePlayerMoney(playerid, amount);
+
+// Generated as bank1_GivePlayerMoney, however long the
+// file this lives in is named.
+hookfn bool:GivePlayerMoney(playerid, amount)
+{
+    return GivePlayerMoney(playerid, amount);
+}
+
+main()
+{
+    GivePlayerMoney(0, 1000);
+}
+```
+
+Details:
+
+- The alias is per file: an include starts with its own file
+  name, its `#module` does not leak back into the including
+  file, and the including file's alias resumes afterwards.
+- The counter is keyed by module name: switching away and back
+  resumes the count, and two files using the same alias share
+  one counter instead of colliding.
+- The alias must be a valid identifier and fit the symbol name
+  limit; anything else is error 118 on the directive's line.
+  The name is literal — macros are not expanded — and the
+  directive is ignored inside a false `#if` branch.
+- There is no "back to the file name" syntax; write
+  `#module <filename>` if you want the original prefix back.
+- `#module` is compile-time only. Nothing about it reaches the
+  AMX.
+
+### Version constants and feature detection
+
+Scripts can read the Neon version as builtin constants:
+
+```pawn
+native printf(const format[], {Float,_}:...);
+
+main()
+{
+    printf("Neon %d.%d.%d.%d on Pawn %d.%d.%d",
+           __neon_major__, __neon_minor__,
+           __neon_patch__, __neon_build__,
+           __Pawn >>> 8, __Pawn & 0xFF, __PawnBuild);
+}
+```
+
+Because the constants only exist in Neon, `defined` on them is
+the supported feature test today, and it doubles as a guard that
+keeps Neon syntax away from the official compiler — a false
+`#if` branch is skipped without being parsed:
+
+```pawn
+native printf(const format[], {Float,_}:...);
+
+#if defined __neon_major__
+hookfn printf(const format[], {Float,_}:...)
+{
+    return printf(format, __args__);
+}
+#endif
+
+main()
+{
+    printf("hello");
+}
+```
+
+Compiled with Neon, the hook is in. Compiled with the official
+3.10.11, the branch is skipped and the script still builds,
+without the hook.
+
+> **Not implemented yet:** `defined __args__`, `defined hookfn`,
+> and `defined hookcb` currently evaluate to false even on Neon,
+> because those names are contextual syntax, not symbols.
+> Feature detection by syntax name is planned; until it lands,
+> use `defined __neon_major__` as above. Do not ship code that
+> relies on `defined __args__` being true.
+
+## Tutorials
+
+### Your first function hook
+
+Goal: tax every `GivePlayerMoney` call by 10%, from one place.
+
+1. Declare or include the native as usual. The hook signature
+   must match it, including the `bool:` return.
+2. Write the hook where the policy belongs — typically in an
+   include, so every call below the include is taxed.
+3. Inside the body, the native name is the previous owner: call
+   it with the adjusted amount.
+
+```pawn
+native printf(const format[], {Float,_}:...);
+native bool:GivePlayerMoney(playerid, amount);
+native GetPlayerMoney(playerid);
+
+hookfn bool:GivePlayerMoney(playerid, amount)
+{
+    new taxed = amount - (amount / 10);
+    printf("[tax] player %d: %d -> %d", playerid, amount, taxed);
+    return GivePlayerMoney(playerid, taxed);
+}
+
+main()
+{
+    GivePlayerMoney(0, 1000); // credits 900
+}
+```
+
+Stacking a second hook later works the same way: it becomes the
+new front of the chain, and its call to `GivePlayerMoney` reaches
+the tax hook.
+
+### Your first callback hook, with two links
+
+Goal: log every command, then let the real handler run; block
+one command entirely.
+
+1. The callback needs its `forward` first (the stdlib already
+   provides it for server callbacks).
+2. Each `hookcb` is one link, in declaration order.
+3. Call the callback name to continue; return without calling
+   it to cut.
+
+```pawn
+native printf(const format[], {Float,_}:...);
+native bool:SendClientMessage(playerid, color, const message[]);
+native strcmp(const string1[], const string2[],
+              bool:ignorecase = false, length = cellmax);
+
+forward OnPlayerCommandText(playerid, const cmdtext[]);
+
+// Link 1: block /crash before anything else sees it.
+hookcb OnPlayerCommandText(playerid, const cmdtext[])
+{
+    if (strcmp(cmdtext, "/crash") == 0)
+    {
+        SendClientMessage(playerid, 0xFF0000FF, "No.");
+        return 1; // cut
+    }
+    return OnPlayerCommandText(playerid, cmdtext);
+}
+
+// Link 2: log everything that got through.
+hookcb OnPlayerCommandText(playerid, const cmdtext[])
+{
+    printf("[cmd] player %d: %s", playerid, cmdtext);
+    return OnPlayerCommandText(playerid, cmdtext);
+}
+
+public OnPlayerCommandText(playerid, const cmdtext[])
+{
+    if (strcmp(cmdtext, "/help") == 0)
+    {
+        SendClientMessage(playerid, 0xFFFFFFFF, "Help text");
+        return 1;
+    }
+    return 0;
+}
+
+main()
+{
+}
+```
+
+### A log function with `__args__`
+
+Goal: one `Log` that formats like `printf`, without writing the
+argument plumbing by hand.
+
+```pawn
+native printf(const format[], {Float,_}:...);
+native format(output[], len, const format[], {Float,_}:...);
+native bool:SendClientMessageToAll(color, const message[]);
+
+stock Log(const fmt[], {Float,_}:...)
+{
+    new text[144];
+    format(text, sizeof(text), fmt, __args__);
+    printf("[log] %s", text);
+    SendClientMessageToAll(0xFFFFFFFF, text);
+}
+
+main()
+{
+    Log("round %d started with %d players", 3, 12);
+    Log("no arguments at all");
+}
+```
+
+`__args__` forwards zero arguments just as happily as many, and
+mixed tags (`Float` next to integers and strings) pass through
+untouched.
+
+### Migrating from manual ALS
+
+Manual ALS renames the target and hopes every include plays
+along:
+
+```pawn
+native bool:GivePlayerMoney(playerid, amount);
+
+stock Tax_GivePlayerMoney(playerid, amount)
+{
+    return GivePlayerMoney(playerid, amount - (amount / 10));
+}
+#define GivePlayerMoney Tax_GivePlayerMoney
+
+main()
+{
+    GivePlayerMoney(0, 1000);
+}
+```
+
+The Neon version says the same thing directly, and the compiler
+checks the signature against the native:
+
+```pawn
+native bool:GivePlayerMoney(playerid, amount);
+
+hookfn bool:GivePlayerMoney(playerid, amount)
+{
+    return GivePlayerMoney(playerid, amount - (amount / 10));
+}
+
+main()
+{
+    GivePlayerMoney(0, 1000);
+}
+```
+
+Migration notes:
+
+- You do not have to migrate everything at once. Neon hooks
+  compose with existing ALS renames, so an include can switch
+  while its neighbours stay manual.
+- The textual order rule replaces the define-order rule: what
+  matters is where the hook sits relative to the call, which is
+  visible in the source instead of hidden in macro state.
+- Signature mistakes that ALS silently accepted — wrong tag,
+  missing `const`, wrong parameter count — are now compile
+  errors naming the parameter that differs.
+
+### Migrating from YHooks
+
+YHooks (from YSI) solves the same problem at runtime: hooks are
+renamed publics, and at script init the library rewrites the AMX
+in memory, generating a dispatcher in bytecode. Neon moves the
+whole mechanism to compile time. Honest differences:
+
+| | YHooks | Neon |
+|---|---|---|
+| Compiler | official 3.10.11 works | needs the Neon pawncc (guard with `defined __neon_major__` for a fallback) |
+| Mechanism | AMX rewritten at runtime during init | dispatcher and chain generated by the compiler; nothing is patched at runtime |
+| Re-including | the include must be re-included between hooks of the same callback | write hooks anywhere; no re-inclusion, no hook-count limit from name generation |
+| Callback order | declaration order | declaration order |
+| Continuing a callback chain | automatic; return values combine, `~0`/`~1` halt | explicit: call the callback name to continue, return without calling to cut; no return combining |
+| Continuing a function hook | explicit `continue` | call the target name (the previous owner) |
+| Signature checking | none at compile time | checked, with custom errors |
+| Maturity | years of production use, works everywhere | new; proven by the test suite, a real-server integration run, and a simulated-server run, but not by years of servers |
+
+If your gamemode must compile with the stock compiler, stay on
+YHooks. If you control the compiler, Neon removes the runtime
+machinery and the re-inclusion dance.
+
+### `#module` in a long-named file
+
+A file named `vehicle-dealership-system.inc` generates hook names
+like `vehicledealershipsystem1_GivePlayerMoney`. With the
+official `sNAMEMAX=63` that fits, but stacked prefixes and long
+targets add up, and with the default `sNAMEMAX=31` it overflows
+(error 095). Alias the module at the top of the file:
+
+```pawn
+#pragma rational Float
+
+#module dealer
+
+native bool:GivePlayerMoney(playerid, amount);
+native bool:SetPlayerPos(playerid, Float:x, Float:y, Float:z);
+
+// dealer1_GivePlayerMoney and dealer2_SetPlayerPos,
+// whatever the file is called.
+hookfn bool:GivePlayerMoney(playerid, amount)
+{
+    return GivePlayerMoney(playerid, amount);
+}
+
+hookfn bool:SetPlayerPos(playerid, Float:x, Float:y, Float:z)
+{
+    return SetPlayerPos(playerid, x, y, z);
+}
+
+main()
+{
+    GivePlayerMoney(0, 100);
+    SetPlayerPos(0, 0.0, 0.0, 3.0);
+}
+```
+
+
+## Error reference
+
+Neon diagnostics show the name you wrote, never the generated
+hook name, and always carry file and line.
+
+| Error | Meaning |
+|---|---|
+| 095 | Generated hook name exceeds the maximum symbol name length. Shorten it with `#module`. |
+| 096 | Generated hook name collides with an existing symbol. |
+| 097 | Hook signature does not match the target; the message names the parameter or count that differs. |
+| 098 | Hook return type is in a different class (logic/rational/integer) than the target's. |
+| 099 | `hookfn` used on a callback; use `hookcb`. |
+| 112 | Hook target is renamed by a `#define` that is not a simple rename; only `#define <target> <function>` can be hooked. |
+| 113 | `hookcb` target is not a callback, or its `forward` is missing. |
+| 114 | Last `hookcb` link calls the next link, but there is no next hook or public definition. |
+| 115 | Hook chain conflicts with another chain, or the callback is already defined. |
+| 116 | Hook declaration has no body. |
+| 117 | `__args__` misuse: outside a variadic function, not the last argument, target not variadic, named parameters, or fixed arguments missing before it. |
+| 118 | Invalid `#module`: missing name, invalid identifier, name too long, or extra text after the name. |
+
+## Binaries
+
+The
+[Release binaries workflow](https://github.com/devicewhite/compiler/actions/workflows/release.yml)
+builds single-file `pawncc` binaries and uploads them as workflow
+artifacts (`pawncc-windows`, `pawncc-linux`,
+`pawncc-termux-arm64`, and a combined `pawncc-binaries` zip):
+
+| Platform | Binary |
+|---|---|
+| Windows | `pawncc.exe`, 32-bit, static CRT — no `pawnc.dll` needed |
+| Linux | `pawncc`, 32-bit x86, statically linked |
+| Android/Termux | `pawncc`, ARM64 PIE for Termux (`chmod +x pawncc` once after extracting) |
+
+Each package carries an `include/` folder that must stay next to
+the executable: `pawncc` looks for `default.inc` beside itself.
+All three link the compiler library statically, emit 32-bit-cell
+AMX, and use the official `sNAMEMAX=63`. The optional codepage
+tables are not included; they are only needed with an explicit
+codepage option.
+
+## Building from source
+
+Linux, matching the CI configuration (32-bit, so the emitted AMX
+has 32-bit cells; `-std=gnu17` because the compiler has a
+function named `constexpr`, a keyword in C23):
+
+```sh
+cmake -S source/compiler -B build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS="-m32 -std=gnu17 -DsNAMEMAX=63 -DPAWN_CELL_SIZE=32" \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+  -DPAWNC_STATIC=ON \
+  -DBUILD_TESTING=OFF
+cmake --build build -j4 --target pawncc
+```
+
+Windows (Win32, static CRT) and Android/Termux (NDK, ARM64) are
+built by the Release binaries workflow; see
+`.github/workflows/release.yml` for the exact flags.
+
+## Tests
+
+- **Unit suite** — the upstream `.pwn`/`.meta` test suite plus
+  the Neon tests (hooking, `__args__`, `#module`, version
+  constants, error cases). Build with `-DBUILD_TESTING=ON` and
+  run:
+
+  ```sh
+  ctest --test-dir build -E "__timestamp|gh_353_symbol_suggestions" --output-on-failure
+  ```
+
+  The two exclusions are pre-existing upstream issues:
+  `__timestamp` fails when a second boundary falls between
+  compiling and running, and `gh_353_symbol_suggestions` already
+  fails on the upstream master. The Tests workflow also compiles
+  the official `sNAMEMAX=63` configuration.
+
+- **Real-server integration** — `tests/integration/hooktest.pwn`
+  and a GunGame gamemode modified to use the Neon syntax run on
+  the official open.mp server (no players connected) and their
+  console markers are checked in order. See
+  `.github/workflows/integration.yml`.
+
+- **Simulated server** — `tests/simserver/` is a fake host on the
+  reference AMX VM that connects three scripted players and
+  exercises callback chains (including a chain cut), function
+  hooks, and `__args__` with players present. It is a test
+  harness, not a server: no networking, no sync. See
+  `tests/simserver/README.md`.
+
+The integration and simulated-server workflows are path-filtered;
+run them manually after compiler changes that could affect
+hooking.
+
+## Versioning
+
+Neon carries its own version next to the untouched Pawn version:
+**major** for incompatible breaks, **minor** per addition as the
+user sees it, **patch** as a cumulative count of product
+corrections, and **build** as the cumulative GitHub Actions run
+count at the moment the version was assigned. The full rule and
+the history are in [VERSIONING.md](VERSIONING.md).
+
+## Limitations and what is not tested
+
+Honest edges, as of Neon 1.4.6.35:
+
+- No real connected player has run the modified GunGame demo;
+  player-facing hooks are proven by the simulated server and by
+  compilation against the real open.mp stdlib, and the
+  real-server integration runs without players.
+- Classic SA-MP server: not tested. The AMX format is unchanged,
+  but that is an argument, not a test.
+- Windows: the binary is built and smoke-tested in CI; a clean
+  Windows machine without developer runtimes has not been
+  tested. The Termux binary is format-checked in CI (ELF,
+  interpreter, dependencies) but not executed on a device there.
+- Callbacks with states/automata combined with `hookcb`: not
+  tested.
+- `__args__` forwarding into a variadic callee that returns an
+  array: not tested.
+- A native declared only below its hook is not signature-checked,
+  because natives are dropped between compiler passes.
+- A hook target written on a different line from the `hookfn` /
+  `hookcb` keyword can escape error 112 when a non-simple
+  `#define` renames it; simple renames still chain correctly.
+- Fixed parameters do not get the narrow-never-widen rule that
+  variadic tag lists get; their tag sets must match exactly.
+- `defined __args__` / `defined hookfn` / `defined hookcb` do
+  not detect the syntax yet (see above).
+
+## Upstream
+
+This is a fork of the Pawn Community Compiler, originally started
+by Zeex and maintained by members of the SA:MP/open.mp community;
+the upstream project is
+[openmultiplayer/compiler](https://github.com/openmultiplayer/compiler).
+The original readme is in
+[readme_compuphase.txt](readme_compuphase.txt), and the license
+is in [license.txt](license.txt) — Neon additions are under the
+same terms. Altered source versions must be plainly marked as
+such: that is what the Neon name and version are for.
+
+The upstream project exists to fix known bugs in the original
+Pawn 3.2.3664 compiler and to provide a better development
+experience for the SA:MP/open.mp community. Its documentation
+still applies to everything Neon did not touch:
+
+- [Known compiler bugs](https://github.com/pawn-lang/compiler/wiki/Known-compiler-bugs)
+- [What's new](https://github.com/pawn-lang/compiler/wiki/What's-new)
+- [Compatibility mode](https://github.com/pawn-lang/compiler/wiki/Compatibility-mode)
+  — note the upstream advice about `-Z` / `#pragma compat` when
+  first building old code with the community compiler.
+- [Building from source](https://github.com/pawn-lang/compiler/wiki/Building-From-Source)
