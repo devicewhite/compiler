@@ -4,7 +4,8 @@ name: Release binaries
 # All three link libpawnc statically (PAWNC_STATIC), emit 32-bit-cell
 # AMX (PAWN_CELL_SIZE=32) and use the official sNAMEMAX=63.  The
 # include/ folder ships next to each executable because pawncc looks
-# for default.inc beside itself.
+# for default.inc beside itself (the smoke tests run pawncc from a
+# different directory to prove that lookup works).
 
 on:
   workflow_dispatch:

@@ -7,7 +7,7 @@ includes gate features on `__Pawn`/`__PawnBuild`, and feature
 detection for our syntax belongs to the syntax itself, not to a
 borrowed version number.
 
-Current Neon version: **1.2.5.31**
+Current Neon version: **1.2.6.34**
 
 ## How the numbers move
 
@@ -31,3 +31,4 @@ Current Neon version: **1.2.5.31**
 - **1.2.2.19** — `__args__` variadic argument forwarding, with its custom error 117.
 - **1.2.4.23** — two corrections: variadic tag lists may narrow but never widen (the `printf` hook signature check), and `error()` renamed to `sc_error()` so the C library `error()` can no longer hijack diagnostics.
 - **1.2.5.31** — correction: Android/Termux build no longer links `libpthread` (bionic carries it in libc).
+- **1.2.6.34** — correction: statically linked Linux pawncc finds `include/` next to itself (BinReloc fallback through `/proc/self/exe`).

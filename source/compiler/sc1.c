@@ -2992,7 +2992,13 @@ static void setconfig(char *root)
       GetModuleFileName(NULL,path,_MAX_PATH);
     #elif defined LINUX || defined __FreeBSD__ || defined __OpenBSD__
       /* see www.autopackage.org for the BinReloc module */
-      br_init_lib(NULL);
+      /* br_init_lib() locates the library through a symbol address,
+       * but only searches executable mappings and the symbol it uses
+       * lives in read-only data, so it fails for a statically linked
+       * pawncc.  Fall back to locating the executable itself, which
+       * is where include/ sits in that case. */
+      if (!br_init_lib(NULL))
+        br_init(NULL);
       ptr=br_find_exe("/opt/Pawn/bin/pawncc");
       strlcpy(path,ptr,arraysize(path));
       free(ptr);
