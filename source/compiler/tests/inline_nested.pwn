@@ -1,5 +1,7 @@
 #include <console>
 
+forward Func:MakeStep<i>();
+
 // Nested closures capture through the chain, a closure can call
 // itself by name, and an unused stock containing a closure must
 // not disturb the rest of the script.
@@ -38,19 +40,24 @@ main()
     }
     printf("rec=%d depth=%d\n", Rec(5), depth);
 
-    // declaring in a loop reuses the invocation context; releasing
-    // each time keeps the arena from filling
-    new Func:cb<i>;
+    // declaring inside a loop is error 124 (see inline_loop_error);
+    // a factory call per iteration is the supported shape, and
+    // releasing each time keeps the arena from filling
     new sum = 0;
     for (new i = 0; i < 5000; i++)
     {
-        inline Step(x)
-        {
-            return x + 1;
-        }
-        cb = inline Step;
+        new Func:cb<i> = MakeStep();
         sum += cb(i);
         inline_release(cb);
     }
     printf("loop=%d\n", sum);
+}
+
+stock Func:MakeStep<i>()
+{
+    inline Step(x)
+    {
+        return x + 1;
+    }
+    return inline Step;
 }
