@@ -7,7 +7,7 @@ includes gate features on `__Pawn`/`__PawnBuild`, and feature
 detection for our syntax belongs to the syntax itself, not to a
 borrowed version number.
 
-Current Neon version: **1.4.6.35**
+Current Neon version: **2.0.6.54**
 
 ## How the numbers move
 
@@ -34,6 +34,7 @@ Current Neon version: **1.4.6.35**
 - **1.2.6.34** — correction: statically linked Linux pawncc finds `include/` next to itself (BinReloc fallback through `/proc/self/exe`).
 - **1.3.6.35** — `#module` directive to alias generated hook names.
 - **1.4.6.35** — the Neon version constants themselves (`__neon_major__` and friends), exposed to scripts as builtin constants. Build 35 is the Actions run count of the snapshot this version was counted from (23 Tests, 8 Integration, 1 Simulated server, 3 Release binaries); the runs its own push created do not rewrite it.
+- **2.0.6.54** — incompatible break: `hook`, `hookfn`, `hookcb` and `__args__` became reserved words, recognized by the compiler like `stock`/`public`/`__emit`, instead of contextual names. They can no longer name a user variable, function, parameter or tag, and `defined` on them is error 020 like `defined stock`; feature detection is `defined __neon_major__`. A user macro with one of those names still wins (textual substitution runs before the lexer, like `#define stock`), and the long forms `hook function` / `hook callback` keep working, with `function`/`callback` still ordinary names elsewhere. Major 2, minor reset to 0, patch keeps the cumulative 6. Build 54 is the cumulative Actions run count of the fork timeline at the snapshot: 49 runs of the pre-fork repository plus 5 runs of the recreated public fork; the runs its own push creates do not rewrite it.
 
 ## Commit to version attribution
 
@@ -53,6 +54,7 @@ Current Neon version: **1.4.6.35**
 | `#module` directive | 1.3.6.35 |
 | Neon version constants | 1.4.6.35 |
 | CI-only fixes after 1.4.6.35 | 1.4.6.35 (unchanged) |
+| Reserved hook keywords (incompatible break) | 2.0.6.54 |
 
 Build is the cumulative GitHub Actions run count of this fork at
 each point of the real timeline, taken from the numbered workflow

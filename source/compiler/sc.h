@@ -404,6 +404,7 @@ enum {
 
   /* reserved words (statements) */
   t__ADDRESSOF,
+  t__ARGS__,
   tASSERT,
   tBEGIN,
   tBREAK,
@@ -422,6 +423,9 @@ enum {
   tFOR,
   tFORWARD,
   tGOTO,
+  tHOOK,
+  tHOOKCB,
+  tHOOKFN,
   tIF,
   t__NAMEOF,
   tNATIVE,

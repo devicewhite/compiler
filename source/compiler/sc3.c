@@ -1501,6 +1501,17 @@ static int hier2(value *lval)
       return sc_error(93); /* "__addressof" operator is invalid in preprocessor directives */
     return FALSE;
   } /* case */
+  case t__ARGS__:
+    /* "__args__" is a reserved word, like "__emit": it only means
+     * something as the last argument of a call, where
+     * callfunction() consumes it before expression parsing ever
+     * sees it. Anywhere else it gets its own error.
+     */
+    clear_value(lval);
+    sc_error(117,"can only be used as the last argument of a call to a variadic function");
+    ldconst(0,sPRI);
+    lval->ident=iEXPRESSION;
+    return FALSE;
   case tDEFINED:
     paranthese=0;
     while (matchtoken('('))
@@ -2083,6 +2094,12 @@ static int primary(value *lval)
 
   clear_value(lval);    /* clear lval */
   tok=lex(&val,&st);
+  if(tok==t__ARGS__) {
+    sc_error(117,"can only be used as the last argument of a call to a variadic function");
+    ldconst(0,sPRI);
+    lval->ident=iEXPRESSION;
+    return FALSE;
+  } /* if */
   if (tok==tSYMBOL) {
     /* lastsymbol is char[sNAMEMAX+1], lex() should have truncated any symbol
      * to sNAMEMAX significant characters */
@@ -2140,18 +2157,6 @@ static int primary(value *lval)
         } /* if */
       } /* if */
     } else {
-      if(strcmp(st,"__args__")==0) {
-        /* "__args__" only means something as the last argument of a
-         * call, where callfunction() consumes it before primary() ever
-         * sees it. Anywhere else it is a plain mistake, and it gets
-         * its own error instead of "undefined symbol". A user symbol
-         * with this name never reaches here: it was found above.
-         */
-        sc_error(117,"can only be used as the last argument of a call to a variadic function");
-        ldconst(0,sPRI);
-        lval->ident=iEXPRESSION;
-        return FALSE;
-      } /* if */
       if (!sc_allowproccall)
         return error_suggest(17,st,NULL,estSYMBOL,esfVARCONST); /* undefined symbol */
       /* an unknown symbol, but used in a way compatible with the "procedure
@@ -2406,20 +2411,12 @@ static int nesting=0;
         break;
       } /* if */
       /* "__args__" forwards every extra argument the current function
-       * received. It is contextual, like the hook keywords: a user
-       * symbol with this name wins and is passed as a plain argument.
-       * It is only recognized here, as a whole argument; anywhere else
-       * primary() reports it.
+       * received. It is a reserved word, like "__emit", and is only
+       * recognized here, as a whole argument; anywhere else
+       * expression parsing reports error 117.
        */
-      if(matchtoken(tSYMBOL)) {
-        tokeninfo(&lexval,&lexstr);
-        if(strcmp(lexstr,"__args__")==0
-            && findloc(lexstr)==NULL && findglb(lexstr,sSTATEVAR)==NULL
-            && !findconst(lexstr,NULL))
-          thisargforward=TRUE;
-        else
-          lexpush();              /* an ordinary argument expression */
-      } /* if */
+      if(matchtoken(t__ARGS__))
+        thisargforward=TRUE;
       if(thisargforward) {
         int i;
         forwardargs=TRUE;

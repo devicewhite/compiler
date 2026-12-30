@@ -1251,18 +1251,6 @@ static void parse_hookfn(void)
   int define_ok=TRUE;
 
   tok=lex(&val,&str);
-  if(tok=='(') {
-    /* "hookfn(...)" with no target is an ordinary function that happens
-     * to be named "hookfn", not a hook declaration.
-     */
-    lexpush();
-    if(!newfunc("hookfn",0,FALSE,FALSE,FALSE)) {
-      sc_error(10);            /* invalid function or declaration */
-      lexclr(TRUE);
-      litidx=0;
-    } /* if */
-    return;
-  } /* if */
   if(tok==tLABEL) {
     char tagname[sNAMEMAX+1];
     strcpy(tagname,str);    /* lex() reuses its buffer on the next call */
@@ -1520,18 +1508,6 @@ static void parse_hookcb(void)
 
   hookcb_pass_begin();
   tok=lex(&val,&str);
-  if(tok=='(') {
-    /* "hookcb(...)" with no target is an ordinary function that
-     * happens to be named "hookcb", not a hook declaration.
-     */
-    lexpush();
-    if(!newfunc("hookcb",0,FALSE,FALSE,FALSE)) {
-      sc_error(10);            /* invalid function or declaration */
-      lexclr(TRUE);
-      litidx=0;
-    } /* if */
-    return;
-  } /* if */
   if(tok==tLABEL) {
     char tagname[sNAMEMAX+1];
     strcpy(tagname,str);    /* lex() reuses its buffer on the next call */
@@ -3508,38 +3484,56 @@ static void parse(void)
         litidx=0;               /* drop the literal queue too */
       } /* if */
       break;
-    case tSYMBOL:
-      /* "hookfn", "hook function", "hookcb" and "hook callback" are
-       * contextual keywords: they are only special in declaration
-       * position, so existing code using "hook" (or even "hookfn")
-       * as an ordinary name elsewhere keeps working, and a function
-       * actually named "hook" can still be defined as "hook(...)".
+    case tHOOKFN:
+      parse_hookfn();
+      break;
+    case tHOOKCB:
+      parse_hookcb();
+      break;
+    case tHOOK: {
+      /* Long forms: "hook" is a reserved word, and "function" /
+       * "callback" are required right after it. Those two stay
+       * ordinary names everywhere else.
        */
-      if (strcmp(str,"hookfn")==0) {
+      int tok2=lex(&val,&str);
+      if(tok2==tSYMBOL && strcmp(str,"function")==0) {
         parse_hookfn();
-      } else if(strcmp(str,"hookcb")==0) {
+      } else if(tok2==tSYMBOL && strcmp(str,"callback")==0) {
         parse_hookcb();
-      } else if (strcmp(str,"hook")==0) {
-        int tok2=lex(&val,&str);
-        if (tok2==tSYMBOL && strcmp(str,"function")==0) {
-          parse_hookfn();
-        } else if(tok2==tSYMBOL && strcmp(str,"callback")==0) {
-          parse_hookcb();
-        } else {
-          lexpush();
-          if (!newfunc("hook",0,FALSE,FALSE,FALSE)) {
-            sc_error(10);          /* illegal function or declaration */
-            lexclr(TRUE);       /* drop the rest of the line */
-            litidx=0;           /* drop the literal queue too */
-          } /* if */
-        } /* if */
       } else {
-        lexpush();
-        if (!newfunc(NULL,-1,FALSE,FALSE,FALSE)) {
-          sc_error(10);            /* illegal function or declaration */
-          lexclr(TRUE);         /* drop the rest of the line */
-          litidx=0;             /* drop the literal queue too */
-        } /* if */
+        int depth=0;
+        int started=FALSE;
+        sc_error(10);            /* illegal function or declaration */
+        /* Skip the rest of the declaration, including a balanced
+         * body block when one follows, so the mistake reports
+         * once instead of cascading into the body.
+         */
+        while(freading) {
+          int skiptok=lex(&val,&str);
+          if(skiptok=='{') {
+            depth++;
+            started=TRUE;
+          } else if(skiptok=='}') {
+            if(!started) {
+              lexpush();
+              break;
+            } /* if */
+            if(--depth==0)
+              break;
+          } else if(!started && (skiptok==tTERM || skiptok==tENDEXPR)) {
+            break;
+          } /* if */
+        } /* while */
+        litidx=0;                /* drop the literal queue too */
+      } /* if */
+      break;
+    } /* case */
+    case tSYMBOL:
+      lexpush();
+      if(!newfunc(NULL,-1,FALSE,FALSE,FALSE)) {
+        sc_error(10);            /* illegal function or declaration */
+        lexclr(TRUE);            /* drop the rest of the line */
+        litidx=0;                /* drop the literal queue too */
       } /* if */
       break;
     case tNATIVE:

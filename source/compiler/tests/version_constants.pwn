@@ -1,7 +1,7 @@
 #include <console>
 
 /* The Pawn version stays at the official 3.10.11; the Neon version is
- * separate.  See VERSIONING.md for how 1.4.6.35 was counted. */
+ * separate.  See VERSIONING.md for how the Neon version is counted. */
 #if !defined __neon_major__ || !defined __neon_minor__ || !defined __neon_patch__ || !defined __neon_build__
     #error version constants missing
 #endif

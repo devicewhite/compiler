@@ -1,4 +1,4 @@
-Pawn compiler 3.10.11 - hookfn / hookcb / __args__ (Neon 1.4.6.35)
+Pawn compiler 3.10.11 - hookfn / hookcb / __args__ (Neon 2.0.6.54)
 ==================================================
 
 Each folder is a self-contained pawncc for one platform:

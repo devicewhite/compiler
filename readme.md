@@ -12,7 +12,7 @@ that adds native hooking to the language: `hookfn` for functions,
 `#module` directive for generated names, and its own version
 constants. Everything else is the upstream compiler, unchanged.
 
-Current version: **Neon 1.4.6.35** on top of **Pawn 3.10.11**.
+Current version: **Neon 2.0.6.54** on top of **Pawn 3.10.11**.
 
 ## Compatibility
 
@@ -327,8 +327,11 @@ Rules (violations are error 117):
   `__args__`; a missing default is not filled in for you — pass
   `_` explicitly if you want the default.
 - Named parameters cannot be combined with `__args__`.
-- A user variable named `__args__` wins: the name is contextual,
-  not reserved.
+- `__args__`, `hook`, `hookfn` and `hookcb` are reserved words,
+  like `stock` and `__emit`: they cannot name a user variable,
+  function, parameter or tag. A user macro with one of those
+  names still wins, because textual substitution runs before the
+  lexer — exactly like `#define stock`.
 
 ```pawn
 #pragma rational Float
@@ -449,12 +452,10 @@ Compiled with Neon, the hook is in. Compiled with the official
 3.10.11, the branch is skipped and the script still builds,
 without the hook.
 
-> **Not implemented yet:** `defined __args__`, `defined hookfn`,
-> and `defined hookcb` currently evaluate to false even on Neon,
-> because those names are contextual syntax, not symbols.
-> Feature detection by syntax name is planned; until it lands,
-> use `defined __neon_major__` as above. Do not ship code that
-> relies on `defined __args__` being true.
+> **Reserved words are not symbols:** `defined __args__`,
+> `defined hookfn` and `defined hookcb` are error 020, exactly
+> like `defined stock`. Feature detection is
+> `defined __neon_major__` as above.
 
 ## Tutorials
 
@@ -785,7 +786,7 @@ the history are in [VERSIONING.md](VERSIONING.md).
 
 ## Limitations and what is not tested
 
-Honest edges, as of Neon 1.4.6.35:
+Honest edges, as of Neon 2.0.6.54:
 
 - No real connected player has run the modified GunGame demo;
   player-facing hooks are proven by the simulated server and by
@@ -808,8 +809,9 @@ Honest edges, as of Neon 1.4.6.35:
   `#define` renames it; simple renames still chain correctly.
 - Fixed parameters do not get the narrow-never-widen rule that
   variadic tag lists get; their tag sets must match exactly.
-- `defined __args__` / `defined hookfn` / `defined hookcb` do
-  not detect the syntax yet (see above).
+- `defined __args__` / `defined hookfn` / `defined hookcb` are
+  error 020, like `defined stock`; detect Neon with
+  `defined __neon_major__` (see above).
 
 ## Upstream
 

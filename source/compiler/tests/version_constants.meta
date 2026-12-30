@@ -1,7 +1,7 @@
 {
   'test_type': 'runtime',
   'output': """
-pawn=30A build=11 neon=1.4.6.35
+pawn=30A build=11 neon=2.0.6.54
 
 version_constants.amx returns 0
   """,
