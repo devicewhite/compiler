@@ -174,7 +174,12 @@ static char *hookerrmsg[] = {
 /*115*/  "hook chain for \"%s\" conflicts with another hook chain (%s)\n",
 /*116*/  "hook declaration for \"%s\" must have a body\n",
 /*117*/  "\"__args__\" %s\n",
-/*118*/  "\"#module\" %s\n"
+/*118*/  "\"#module\" %s\n",
+/*119*/  "\"inline\" %s\n",
+/*120*/  "closure signature mismatch for \"%s\" (%s)\n",
+/*121*/  "\"%s\" cannot be captured by an inline closure (%s)\n",
+/*122*/  "\"Func:%s\" %s\n",
+/*123*/  "\"%s\" is not a closure value (%s)\n"
 };
 
 static char *warnmsg[] = {

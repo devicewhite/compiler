@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+inline_signature_error.pwn(12) : error 120: closure signature mismatch for "callback" (expected <i:i>, got <i:ii>)
+  """
+}

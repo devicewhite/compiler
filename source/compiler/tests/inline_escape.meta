@@ -1,0 +1,15 @@
+{
+  'test_type': 'runtime',
+  'output': """
+counter=101 102
+
+second=201 first=103
+
+add5=42
+
+slot=15
+
+inline_escape.amx returns 0
+  """,
+  'should_fail': False
+}

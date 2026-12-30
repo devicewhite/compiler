@@ -269,6 +269,8 @@ typedef struct s_value {
   char ident;           /* iCONSTEXPR, iVARIABLE, iARRAY, iARRAYCELL,
                          * iEXPRESSION or iREFERENCE */
   char boolresult;      /* boolean result for relational operators */
+  const char *funcsig;  /* closure signature ("i", "f:ir", ...) when the
+                         * expression is a closure value, else NULL */
   cell *arrayidx;       /* last used array indices, for checking self assignment */
 } value;
 
@@ -426,6 +428,7 @@ enum {
   tHOOK,
   tHOOKCB,
   tHOOKFN,
+  tINLINE,
   tIF,
   t__NAMEOF,
   tNATIVE,
@@ -722,6 +725,41 @@ SC_FUNC void hook_delete(void);
 SC_FUNC void hook_set_module(const char *text);
 SC_FUNC symbol *hook_resolve(const char *name,symbol *sym);
 SC_FUNC const char *hook_target_name(const char *generated);
+/* Native inline closures ("inline Name(...) { ... }" inside a function,
+ * "Func:callback<...>" values), implemented in sc1.c. Captured locals
+ * live in a generated context block in a static arena; the closure
+ * value is the address of a header cell holding the generated
+ * function's code address, and calls go through "call.pri" with the
+ * context in ALT. The registry is built in the first pass and rewound
+ * for the write pass, like the hookcb chains. */
+SC_FUNC void inline_reset(void);
+SC_FUNC void inline_delete(void);
+SC_FUNC int inline_used(void);
+SC_FUNC void inline_dump_arena(void);
+SC_FUNC void inline_prologue(symbol *sym);
+SC_FUNC void inline_epilogue(void);
+SC_FUNC void inline_before_return(void);
+SC_FUNC int inline_statement(int allow_decl);
+SC_FUNC symbol *inline_capture_lookup(const char *name);
+SC_FUNC int inline_parent_has_local(const char *name);
+SC_FUNC symbol *inline_closure_symbol(const char *name,const char **sig);
+SC_FUNC const char *inline_funcvar_signature(symbol *sym);
+SC_FUNC void inline_register_funcvar(symbol *sym,const char *sig,symbol *func);
+SC_FUNC int inline_is_generated(const char *name);
+SC_FUNC void inline_leave(void);
+SC_FUNC int inline_is_func_tag(int tag);
+SC_FUNC int inline_parse_signature(char *sig,int sigsize);
+SC_FUNC void inline_check_signature(const char *name,const char *expected,
+                                    const char *actual);
+SC_FUNC symbol *inline_dummy_function(const char *sig,const char *name);
+SC_FUNC void inline_mark_escape(void);
+SC_FUNC int inline_is_closure_decl(const char *name);
+SC_FUNC void inline_mark_escape_decl(const char *name);
+SC_FUNC int inline_builtin_kind(const char *name);
+SC_FUNC const char *inline_param_signature(const char *funcname,
+                                          const char *paramname);
+SC_FUNC void inline_emit_indirect_call(int nargs);
+SC_FUNC void inline_emit_builtin(int kind);
 SC_FUNC int constexpr(cell *val,int *tag,symbol **symptr);
 SC_FUNC constvalue *append_constval(constvalue_root *table,const char *name,cell val,int index);
 SC_FUNC constvalue *find_constval(constvalue_root *table,char *name,int index);
@@ -1028,6 +1066,8 @@ SC_VDECL short fnumber;       /* number of files in the file table (debugging) *
 SC_VDECL short fcurrent;      /* current file being processed (debugging) */
 SC_VDECL short sc_intest;     /* true if inside a test */
 SC_VDECL int pc_sideeffect;   /* true if an expression causes a side-effect */
+SC_VDECL const char *pc_expr_funcsig; /* closure signature of the last
+                                       * expression result, or NULL */
 SC_VDECL int pc_ovlassignment;/* true if an expression contains an overloaded assignment */
 SC_VDECL int stmtindent;      /* current indent of the statement */
 SC_VDECL int indent_nowarn;   /* skip warning "217 loose indentation" */

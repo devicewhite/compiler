@@ -59,8 +59,12 @@ SC_FUNC void writeleader(symbol *root)
   for (sym=root->next; sym!=NULL; sym=sym->next)
     if (sym->ident==iFUNCTN && (sym->usage & (uPUBLIC | uREAD))!=0 && sym->states!=NULL)
       break;
-  if (sym==NULL)
-    return;             /* no function has states, nothing to do next */
+  if (sym==NULL) {
+    /* no function has states; the inline closure arena, when used,
+     * still goes at the head of the data segment */
+    inline_dump_arena();
+    return;
+  } /* if */
 
   /* generate an error function that is called for an undefined state */
   stgwrite("\n;exit point for functions called from the wrong state\n");
@@ -163,6 +167,7 @@ SC_FUNC void writeleader(symbol *root)
       stgwrite("\n");
     } /* if (is function, used & having states) */
   } /* for (sym) */
+  inline_dump_arena();
 }
 
 /*  writetrailer

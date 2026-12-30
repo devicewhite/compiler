@@ -1,13 +1,13 @@
 # Versioning
 
 This compiler reports the official Pawn version **3.10.11**
-(`__Pawn` = `0x030A`, `__PawnBuild` = 11) and carries the Neon
+(`__Pawn` = `0x030A`, `__PawnBuild` = 11) and carries the Gato
 version separately. The Pawn version never moves for our additions:
 includes gate features on `__Pawn`/`__PawnBuild`, and feature
 detection for our syntax belongs to the syntax itself, not to a
 borrowed version number.
 
-Current Neon version: **2.0.6.54**
+Current Gato version: **2.1.6.56**
 
 ## How the numbers move
 
@@ -36,9 +36,11 @@ Current Neon version: **2.0.6.54**
 - **1.4.6.35** — the Neon version constants themselves (`__neon_major__` and friends), exposed to scripts as builtin constants. Build 35 is the Actions run count of the snapshot this version was counted from (23 Tests, 8 Integration, 1 Simulated server, 3 Release binaries); the runs its own push created do not rewrite it.
 - **2.0.6.54** — incompatible break: `hook`, `hookfn`, `hookcb` and `__args__` became reserved words, recognized by the compiler like `stock`/`public`/`__emit`, instead of contextual names. They can no longer name a user variable, function, parameter or tag, and `defined` on them is error 020 like `defined stock`; feature detection is `defined __neon_major__`. A user macro with one of those names still wins (textual substitution runs before the lexer, like `#define stock`), and the long forms `hook function` / `hook callback` keep working, with `function`/`callback` still ordinary names elsewhere. Major 2, minor reset to 0, patch keeps the cumulative 6. Build 54 is the cumulative Actions run count of the fork timeline at the snapshot: 49 runs of the pre-fork repository plus 5 runs of the recreated public fork; the runs its own push creates do not rewrite it.
 
+- **2.1.6.56** — native closures: `inline Name(params) { ... }` inside a function captures the enclosing locals by reference (scalars, and arrays/strings of compile-time-known size by content), `inline Name` passes the closure where a `Func:callback<...>` is expected, and the receiver calls it directly with the signature checked at compile time (errors 119-123). Contexts are allocated from a compiler-generated arena, one per invocation of the enclosing function, reference-counted with `inline_claim`/`inline_release`; a closure that does not escape is released automatically when the enclosing function returns. `inline` is a reserved word. In the same version the compiler was renamed from Neon to Gato: the version constants are now `__gato_major__`/`__gato_minor__`/`__gato_patch__`/`__gato_build__` (the `__neon_*__` names no longer exist, so feature detection must move to `defined __gato_major__`). Minor +1 for the closure addition; the rename rides along in the same version by the owner's decision. Build 56 is the cumulative Actions run count at the snapshot: 49 runs of the pre-fork repository plus 7 runs of the recreated public fork; the runs its own push creates do not rewrite it.
+
 ## Commit to version attribution
 
-| Commit | Neon version |
+| Commit | Version |
 |---|---|
 | Native hooking (hookfn and hookcb) | 1.1.0.4 |
 | Fix hookcb substitute codegen | 1.1.1.5 |
@@ -55,6 +57,7 @@ Current Neon version: **2.0.6.54**
 | Neon version constants | 1.4.6.35 |
 | CI-only fixes after 1.4.6.35 | 1.4.6.35 (unchanged) |
 | Reserved hook keywords (incompatible break) | 2.0.6.54 |
+| Native inline closures + rename to Gato | 2.1.6.56 |
 
 Build is the cumulative GitHub Actions run count of this fork at
 each point of the real timeline, taken from the numbered workflow
@@ -68,5 +71,5 @@ folded into the integration-test commit, so its runs are counted
 by the `__args__` commit. Everywhere else the build is the exact
 run count through that stage. The constants are registered in
 `sc1.c` next to `__Pawn`/`__PawnBuild`, with values in
-`source/compiler/CMakeLists.txt` (`NEON_VERSION_*`) flowing
+`source/compiler/CMakeLists.txt` (`GATO_VERSION_*`) flowing
 through `version.h`.

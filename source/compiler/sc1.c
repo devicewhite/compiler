@@ -1836,6 +1836,1506 @@ static void hookcb_finish(void)
   } /* for */
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Native inline closures.
+ *
+ * "inline Name(params) { body }" inside a function declares a closure:
+ * a generated stock function plus a context block holding every local
+ * of the enclosing function that the body references. Captured scalars
+ * and arrays live in the context from birth: the enclosing variable is
+ * a reference to its context field, and the body sees an alias slot
+ * pointing at the same field, so writes on either side are visible on
+ * the other with no restore step. The closure value is the address of
+ * a header cell inside the context; the header holds the generated
+ * function's code address and, in the next cell, the byte offset back
+ * to the context base. A "Func:callback<...>" value is called with
+ * "call.pri", passing the header address in ALT; the generated
+ * function reads it in its prologue and points its capture aliases at
+ * the fields.
+ *
+ * Contexts come from a static arena with a free list per size class
+ * (powers of two). The context is allocated when the enclosing
+ * function is entered, one per invocation, so every call (every
+ * player, every timer) owns its captures. The reference count in the
+ * first context cell starts at one, owned by the creator. When the
+ * compiler can prove the closure value never escapes the enclosing
+ * function (only direct calls by name), the context is released on
+ * return. Otherwise ownership passes to whoever stores the value:
+ * "inline_claim(cb)" and "inline_release(cb)" adjust the count, and
+ * the context returns to the free list at zero. Calling a released
+ * or never-declared closure halts instead of jumping into the void.
+ *
+ * The registry below is built in the first pass (captures are only
+ * known once the body has been parsed) and rewound for the write
+ * pass, exactly like the hookcb chains. That is what lets the write
+ * pass emit the enclosing function's prologue -- allocation, capture
+ * boxing -- before it reaches the declaration in the body.
+ */
+
+#define INLINE_ARENA_CELLS 32768
+#define INLINE_CLASSES 13       /* context sizes 8 .. 32768 cells */
+#define INLINE_SIGMAX 64
+
+typedef struct inlinecapture {
+  char name[sNAMEMAX+1];
+  int kind;                     /* 0 = field, 1 = array field,
+                                 * 2 = indirect field (holds a pointer) */
+  int tag;
+  int dim[sDIMEN_MAX];
+  int numdim;
+  int idxtag[sDIMEN_MAX];
+  int size;                     /* cells reserved in the context */
+  int offset;                   /* cell offset in the context */
+  int is_param;                 /* scalar/reference parameter of the parent */
+  cell param_offset;            /* its frame offset in the parent */
+  int is_static;                /* static local: field holds its address */
+  int is_const;
+  const char *pending_error;    /* capture error to report in write pass */
+  int pending_line;
+  struct inlinecapture *next;
+} inlinecapture;
+
+typedef struct inlinedecl {
+  char name[sNAMEMAX+1];        /* name as written by the user */
+  char generated[sNAMEMAX+1];   /* generated stock function name */
+  char sig[INLINE_SIGMAX];      /* canonical "ret:params" signature */
+  int header;                   /* header index inside the context */
+  cell ctxslot;                 /* frame slot of the header address
+                                 * inside the generated function */
+  struct inlinedecl *next;
+} inlinedecl;
+
+typedef struct inlinefunc {
+  char funcname[sNAMEMAX+1];    /* enclosing function (generated name
+                                 * when the closure is nested) */
+  short fnumber;
+  inlinecapture *captures;
+  inlinedecl *decls;
+  int ctxsize;                  /* cells, after layout */
+  int ctxclass;
+  int escaped;                  /* a closure value left the function */
+  int seen_decls;               /* declarations re-parsed this pass */
+  cell ctxslot;                 /* frame offset of the context slot */
+  int layout_done;
+  struct inlinefunc *next;
+} inlinefunc;
+
+typedef struct inlinefuncvar {
+  char scope[2*sNAMEMAX+16];    /* "fnumber:function" or "" for global */
+  char name[sNAMEMAX+1];
+  char sig[INLINE_SIGMAX];
+  struct inlinefuncvar *next;
+} inlinefuncvar;
+
+/* dummy call targets are kept in a list so inline_delete() can
+ * free them; one is minted per closure call site */
+typedef struct inlinedummy {
+  symbol *sym;
+  struct inlinedummy *next;
+} inlinedummy;
+static inlinedummy *inline_dummies=NULL;
+
+static inlinefunc *inline_funcs=NULL;
+static inlinefuncvar *inline_funcvars=NULL;
+static int inline_pass_started=FALSE;
+static cell inline_arena_addr=-1;
+static inlinefunc *inline_current=NULL;   /* function being parsed */
+static char inline_pending_sig[INLINE_SIGMAX]; /* signature parsed by
+                                 * newfunc() for what turned out to be
+                                 * a global Func: variable */
+static char inline_pending_name[sNAMEMAX+1];
+static char inline_arg_sig[INLINE_SIGMAX]; /* signature of the Func:
+                                 * parameter doarg() just parsed */
+static inlinefunc *inline_body_func=NULL;  /* parent of the body being parsed */
+static symbol *inline_body_parent_tab=NULL;
+static inlinedecl *inline_body_decl=NULL;
+typedef struct inlinebodyctx {
+  inlinefunc *func;             /* registry of the enclosing function */
+  symbol *parent_tab;           /* its local symbol table */
+  struct inlinebodyctx *prev;   /* next closure out, when nested */
+} inlinebodyctx;
+static inlinebodyctx *inline_body_ctx=NULL;
+
+static void inline_clear_registry(void)
+{
+    while(inline_funcs!=NULL) {
+      inlinefunc *next=inline_funcs->next;
+      while(inline_funcs->captures!=NULL) {
+        inlinecapture *cap=inline_funcs->captures;
+        inline_funcs->captures=cap->next;
+        free(cap);
+      } /* while */
+      while(inline_funcs->decls!=NULL) {
+        inlinedecl *decl=inline_funcs->decls;
+        inline_funcs->decls=decl->next;
+        free(decl);
+      } /* while */
+      free(inline_funcs);
+      inline_funcs=next;
+    } /* while */
+    while(inline_funcvars!=NULL) {
+      inlinefuncvar *next=inline_funcvars->next;
+      free(inline_funcvars);
+      inline_funcvars=next;
+    } /* while */
+}
+
+static void inline_pass_begin(void)
+{
+  inlinefunc *func;
+  if(inline_pass_started)
+    return;
+  inline_pass_started=TRUE;
+  if(sc_status==statFIRST) {
+    inline_clear_registry();
+  } else {
+    for(func=inline_funcs; func!=NULL; func=func->next) {
+      func->seen_decls=0;
+      func->ctxslot=0;
+    } /* for */
+  } /* if */
+}
+
+/* Per-pass reset, called from resetglobals() like hook_reset(). The
+ * registry itself survives into the write pass. */
+SC_FUNC void inline_reset(void)
+{
+  inline_pass_started=FALSE;
+  inline_current=NULL;
+  inline_body_func=NULL;
+  inline_body_parent_tab=NULL;
+  inline_body_decl=NULL;
+  inline_body_ctx=NULL;
+  inline_arena_addr=-1;
+}
+
+SC_FUNC void inline_delete(void)
+{
+  while(inline_dummies!=NULL) {
+    inlinedummy *next=inline_dummies->next;
+    symbol *sym=inline_dummies->sym;
+    if(sym->dim.arglist!=NULL) {
+      int i;
+      for(i=0; sym->dim.arglist[i].name[0]!='\0'; i++)
+        free(sym->dim.arglist[i].tags);
+      free(sym->dim.arglist);
+    } /* if */
+    free(sym->refer);
+    free(sym);
+    free(inline_dummies);
+    inline_dummies=next;
+  } /* while */
+  inline_clear_registry();
+  inline_pass_started=FALSE;
+}
+
+SC_FUNC int inline_used(void)
+{
+  return inline_funcs!=NULL;
+}
+
+static inlinefunc *inline_find_func(const char *name,short fnumber)
+{
+  inlinefunc *func;
+  for(func=inline_funcs; func!=NULL; func=func->next)
+    if(strcmp(func->funcname,name)==0 && func->fnumber==fnumber)
+      return func;
+  return NULL;
+}
+
+static inlinefunc *inline_get_func(const char *name,short fnumber)
+{
+  inlinefunc *func=inline_find_func(name,fnumber);
+  if(func==NULL) {
+    func=(inlinefunc*)hook_alloc(sizeof(inlinefunc));
+    memset(func,0,sizeof(inlinefunc));
+    strcpy(func->funcname,name);
+    func->fnumber=fnumber;
+    func->next=inline_funcs;
+    inline_funcs=func;
+  } /* if */
+  return func;
+}
+
+static inlinedecl *inline_find_decl_by_generated(const char *generated,
+                                                 inlinefunc **owner)
+{
+  inlinefunc *func;
+  inlinedecl *decl;
+  for(func=inline_funcs; func!=NULL; func=func->next)
+    for(decl=func->decls; decl!=NULL; decl=decl->next)
+      if(strcmp(decl->generated,generated)==0) {
+        if(owner!=NULL)
+          *owner=func;
+        return decl;
+      } /* if */
+  return NULL;
+}
+
+SC_FUNC int inline_is_generated(const char *name)
+{
+  return inline_find_decl_by_generated(name,NULL)!=NULL;
+}
+
+static const char *inline_tag_name(int tag)
+{
+  constvalue *entry;
+  if(tag==0)
+    return "_";
+  entry=find_constval_byval(&tagname_tab,tag & ~PUBLICTAG);
+  if(entry==NULL)
+    entry=find_constval_byval(&tagname_tab,tag | PUBLICTAG);
+  return (entry!=NULL) ? entry->name : "_";
+}
+
+SC_FUNC int inline_is_func_tag(int tag)
+{
+  return tag!=0 && strcmp(inline_tag_name(tag),"Func")==0;
+}
+
+static char inline_tag_letter(int tag)
+{
+  const char *name=inline_tag_name(tag);
+  if(strcmp(name,"Float")==0)
+    return 'f';
+  if(strcmp(name,"bool")==0)
+    return 'b';
+  if(strcmp(name,"Func")==0)
+    return 'c';
+  return 'i';
+}
+
+/* Parse "<...>" after a Func: name. The letters are i (integer or any
+ * scalar tag), f (Float), b (bool), r (reference), s (const string /
+ * array), a (array) and c (closure). A return letter may precede a
+ * colon: "Func:cb<f:i>" returns a Float and takes an integer. The
+ * stored form is canonical "ret:params". Returns FALSE when no "<"
+ * follows, which means an untyped Func: value. */
+SC_FUNC int inline_parse_signature(char *sig,int sigsize)
+{
+  char params[INLINE_SIGMAX];
+  char ret='i';
+  int count=0;
+  int seen_colon=FALSE;
+  cell val;
+  char *str;
+  int tok;
+
+  sig[0]='\0';
+  if(!matchtoken('<'))
+    return FALSE;
+  params[0]='\0';
+  for(;;) {
+    tok=lex(&val,&str);
+    if(tok=='>')
+      break;
+    if(tok==tlGE || tok==tSHR) {
+      /* "Func:cb<i>= 0": the lexer glued the closing bracket to the
+       * next operator; put the suffix back */
+      lptr--;
+      lexclr(FALSE);
+      break;
+    } /* if */
+    if(tok==tSHRU) {
+      lptr-=2;
+      lexclr(FALSE);
+      break;
+    } /* if */
+    if(tok==',')
+      continue;
+    if(tok==tLABEL) {
+      /* "f:" -- the return letter */
+      if(seen_colon || count!=0 || strlen(str)!=1
+         || strchr("ifb",str[0])==NULL) {
+        sc_error(122,"<...>","has an invalid return type; use i, f or b before the colon");
+        break;
+      } /* if */
+      ret=str[0];
+      seen_colon=TRUE;
+      continue;
+    } /* if */
+    if(tok!=tSYMBOL) {
+      sc_error(122,"<...>","is not a valid closure signature");
+      lexpush();
+      break;
+    } /* if */
+    {
+      const char *ptr;
+      for(ptr=str; *ptr!='\0'; ptr++) {
+        if(strchr("ifbrsac",*ptr)==NULL) {
+          sc_error(122,str,"is not a valid closure signature letter (use i, f, b, r, s, a or c)");
+          continue;
+        } /* if */
+        if(count<INLINE_SIGMAX-4) {
+          params[count++]=*ptr;
+          params[count]='\0';
+        } /* if */
+      } /* for */
+    }
+  } /* for */
+  snprintf(sig,(size_t)sigsize,"%c:%s",ret,params);
+  return TRUE;
+}
+
+SC_FUNC void inline_check_signature(const char *name,const char *expected,
+                                    const char *actual)
+{
+  char detail[2*INLINE_SIGMAX+32];
+  if(expected==NULL || actual==NULL)
+    return;
+  if(strcmp(expected,"*")==0 || strcmp(actual,"*")==0)
+    return;
+  if(strcmp(expected,actual)!=0) {
+    snprintf(detail,sizeof(detail),"expected <%s>, got <%s>",
+             expected,actual);
+    sc_error(120,name,detail);
+  } /* if */
+}
+
+static void inline_scope_key(char *dest,int destsize,symbol *func)
+{
+  if(func==NULL)
+    dest[0]='\0';
+  else
+    snprintf(dest,(size_t)destsize,"%d:%s",(int)func->fnumber,func->name);
+}
+
+SC_FUNC void inline_register_funcvar(symbol *sym,const char *sig,symbol *func)
+{
+  char scope[2*sNAMEMAX+16];
+  inlinefuncvar *var;
+  if(sig==NULL || sig[0]=='\0')
+    return;
+  inline_pass_begin();
+  if(sym->vclass==sGLOBAL || sym->vclass==sSTATIC)
+    scope[0]='\0';
+  else
+    inline_scope_key(scope,sizeof(scope),(func!=NULL) ? func : curfunc);
+  for(var=inline_funcvars; var!=NULL; var=var->next) {
+    if(strcmp(var->scope,scope)==0 && strcmp(var->name,sym->name)==0) {
+      if(strcmp(var->sig,sig)!=0)
+        sc_error(120,sym->name,"redeclared with a different closure signature");
+      return;
+    } /* if */
+  } /* for */
+  var=(inlinefuncvar*)hook_alloc(sizeof(inlinefuncvar));
+  strcpy(var->scope,scope);
+  strcpy(var->name,sym->name);
+  strcpy(var->sig,sig);
+  var->next=inline_funcvars;
+  inline_funcvars=var;
+}
+
+SC_FUNC const char *inline_funcvar_signature(symbol *sym)
+{
+  char scope[2*sNAMEMAX+16];
+  inlinefuncvar *var;
+  if(sym==NULL || !inline_is_func_tag(sym->tag))
+    return NULL;
+  if(sym->vclass==sGLOBAL || sym->vclass==sSTATIC)
+    scope[0]='\0';
+  else
+    inline_scope_key(scope,sizeof(scope),curfunc);
+  for(var=inline_funcvars; var!=NULL; var=var->next)
+    if(strcmp(var->scope,scope)==0 && strcmp(var->name,sym->name)==0)
+      return var->sig;
+  /* a captured Func: variable or parameter keeps the signature it
+   * was declared with in the enclosing function */
+  {
+    inlinebodyctx *ctx;
+    for(ctx=inline_body_ctx; ctx!=NULL; ctx=ctx->prev) {
+      if(ctx->func==NULL)
+        continue;
+      snprintf(scope,sizeof(scope),"%d:%s",
+               (int)ctx->func->fnumber,ctx->func->funcname);
+      for(var=inline_funcvars; var!=NULL; var=var->next)
+        if(strcmp(var->scope,scope)==0 && strcmp(var->name,sym->name)==0)
+          return var->sig;
+    } /* for */
+  }
+  /* a captured closure name inside its own body (recursion) resolves
+   * through the declaration registry; the signature is known from
+   * the first pass when the write pass parses the body again */
+  {
+    inlinefunc *func;
+    inlinedecl *decl;
+    for(func=inline_funcs; func!=NULL; func=func->next)
+      for(decl=func->decls; decl!=NULL; decl=decl->next)
+        if(strcmp(decl->name,sym->name)==0 && decl->sig[0]!='\0')
+          return decl->sig;
+  }
+  return NULL;
+}
+
+/* The signature of a Func: parameter of a named function, for checking
+ * arguments at a call site. */
+SC_FUNC const char *inline_param_signature(const char *funcname,
+                                          const char *paramname)
+{
+  inlinefuncvar *var;
+  const char *colon;
+  for(var=inline_funcvars; var!=NULL; var=var->next) {
+    if(strcmp(var->name,paramname)!=0)
+      continue;
+    colon=strchr(var->scope,':');
+    if(colon!=NULL && strcmp(colon+1,funcname)==0)
+      return var->sig;
+  } /* for */
+  return NULL;
+}
+
+SC_FUNC void inline_mark_escape(void)
+{
+  if(inline_current!=NULL)
+    inline_current->escaped=TRUE;
+}
+
+/* The inlinefunc that declared a closure with this name in the
+ * function (or closure body) being parsed, or NULL. */
+static inlinefunc *inline_decl_owner(const char *name)
+{
+  inlinefunc *funcs[2];
+  int i;
+  funcs[0]=inline_current;
+  funcs[1]=inline_body_func;
+  for(i=0; i<2; i++) {
+    inlinedecl *decl;
+    if(funcs[i]==NULL)
+      continue;
+    for(decl=funcs[i]->decls; decl!=NULL; decl=decl->next)
+      if(strcmp(decl->name,name)==0)
+        return funcs[i];
+  } /* for */
+  return NULL;
+}
+
+SC_FUNC int inline_is_closure_decl(const char *name)
+{
+  return inline_decl_owner(name)!=NULL;
+}
+
+/* Using a closure name as a value (not calling it) lets the context
+ * escape, exactly like writing "inline Name". */
+SC_FUNC void inline_mark_escape_decl(const char *name)
+{
+  inlinefunc *owner=inline_decl_owner(name);
+  if(owner!=NULL)
+    owner->escaped=TRUE;
+}
+
+SC_FUNC int inline_builtin_kind(const char *name)
+{
+  if(strcmp(name,"inline_claim")==0)
+    return 2;
+  if(strcmp(name,"inline_release")==0)
+    return 3;
+  return 0;
+}
+
+/* --- code emission helpers (write pass only at the call sites) --- */
+
+static void inl_op0(const char *op)
+{
+  stgwrite("\t");
+  stgwrite(op);
+  stgwrite("\n");
+  code_idx+=opcodes(1);
+}
+
+static void inl_op1(const char *op,cell val)
+{
+  stgwrite("\t");
+  stgwrite(op);
+  stgwrite(" ");
+  outval(val,TRUE);
+  stgwrite("\n");
+  code_idx+=opcodes(1)+opargs(1);
+}
+
+static void inl_jump(const char *op,int label)
+{
+  stgwrite("\t");
+  stgwrite(op);
+  stgwrite(" ");
+  outval(label,TRUE);
+  stgwrite("\n");
+  code_idx+=opcodes(1)+opargs(1);
+}
+
+/* Dump the context arena at the head of the data segment, before any
+ * user global is allocated in the write pass, so every generated
+ * prologue knows its address. Layout: bump pointer, one free-list
+ * head per size class, then the arena itself. Only emitted when the
+ * first pass saw an inline declaration, so scripts without closures
+ * do not grow. */
+SC_FUNC void inline_dump_arena(void)
+{
+  int i;
+  cell base;
+  if(!inline_used())
+    return;
+  begdseg();
+  base=glb_declared;
+  inline_arena_addr=base*sizeof(cell);
+  defstorage();
+  outval((base+1+INLINE_CLASSES)*sizeof(cell),FALSE);
+  stgwrite("\t; inline closure arena bump pointer\n");
+  for(i=0; i<INLINE_CLASSES; i++) {
+    defstorage();
+    stgwrite("0\t; inline free list head\n");
+  } /* for */
+  for(i=0; i<INLINE_ARENA_CELLS; i+=16) {
+    int j;
+    defstorage();
+    for(j=0; j<16; j++)
+      stgwrite("0 ");
+    stgwrite("\n");
+  } /* for */
+  glb_declared+=1+INLINE_CLASSES+INLINE_ARENA_CELLS;
+  begcseg();
+}
+
+static int inline_class_size(int cls)
+{
+  return 8<<cls;
+}
+
+static void inline_layout(inlinefunc *func)
+{
+  inlinedecl *decl;
+  inlinecapture *cap;
+  int offset=1;                 /* cell 0: reference count and class */
+  int index=0;
+  if(func->layout_done)
+    return;
+  func->layout_done=TRUE;
+  for(decl=func->decls; decl!=NULL; decl=decl->next) {
+    decl->header=index++;
+    offset+=2;                  /* code address + offset back to base */
+  } /* for */
+  for(cap=func->captures; cap!=NULL; cap=cap->next) {
+    cap->offset=offset;
+    offset+=cap->size;
+  } /* for */
+  func->ctxsize=offset;
+  func->ctxclass=0;
+  while(func->ctxclass<INLINE_CLASSES-1
+        && inline_class_size(func->ctxclass)<func->ctxsize)
+    func->ctxclass++;
+  if(func->ctxsize>INLINE_ARENA_CELLS)
+    sc_error(119,"closure captures more data than the context arena holds");
+}
+
+static cell inline_header_offset(inlinedecl *decl)
+{
+  return (1+2*decl->header)*sizeof(cell);
+}
+
+/* Emit claim (delta=+1) or release (delta=-1) for the closure header
+ * address in PRI. The result is in PRI: the new reference count, 1
+ * when a release freed the context, or 0 for a dead closure. ALT and
+ * the stack are restored. */
+static void inline_emit_refcount(int delta)
+{
+  int invalid=getlabel();
+  int done=getlabel();
+  cell headbase=inline_arena_addr+sizeof(cell);
+
+  inl_op0("push.pri");          /* [ctx] */
+  inl_op0("move.alt");          /* ALT = ctx */
+  inl_op1("const.pri",sizeof(cell));
+  inl_op0("add");               /* PRI = ctx + cell */
+  inl_op0("load.i");            /* PRI = offset back to the base */
+  inl_op0("sub.alt");           /* PRI = base */
+  inl_op0("push.pri");          /* [ctx, base] */
+  inl_op0("move.alt");          /* ALT = base */
+  inl_op0("load.i");            /* PRI = count | class << 24 */
+  inl_jump("jzer",invalid);
+  inl_op1("add.c",delta);
+  inl_op0("stor.i");            /* [base] = new count */
+  if(delta>0) {
+    inl_op1("const.alt",0xffffff);
+    inl_op0("and");             /* PRI = new reference count */
+    inl_op0("pop.alt");         /* drop base */
+    inl_op0("pop.alt");         /* drop ctx */
+    inl_jump("jump",done);
+  } else {
+    int still=getlabel();
+    inl_op0("push.pri");        /* [ctx, base, new count] */
+    inl_op1("const.alt",0xffffff);
+    inl_op0("and");
+    inl_jump("jnz",still);
+    inl_op0("pop.pri");         /* PRI = class << 24 */
+    inl_op1("shr.c.pri",24);
+    inl_op1("smul.c",sizeof(cell));
+    inl_op1("add.c",headbase);  /* PRI = free list head address */
+    inl_op0("move.alt");        /* ALT = head address */
+    inl_op0("load.i");          /* PRI = old head */
+    inl_op0("push.pri");        /* [ctx, base, old head] */
+    inl_op1("lctrl",4);         /* PRI = STK */
+    inl_op1("add.c",sizeof(cell));
+    inl_op0("load.i");          /* PRI = base */
+    inl_op0("stor.i");          /* [head] = base */
+    inl_op0("pop.pri");         /* PRI = old head */
+    inl_op0("pop.alt");         /* ALT = base */
+    inl_op0("stor.i");          /* [base] = old head */
+    inl_op0("pop.alt");         /* ALT = ctx */
+    inl_op0("zero.pri");
+    inl_op0("stor.i");          /* [ctx] = 0: dead closure */
+    inl_op1("const.pri",1);
+    inl_jump("jump",done);
+    setlabel(still);
+    inl_op0("pop.alt");         /* drop new count */
+    inl_op0("pop.alt");         /* drop base */
+    inl_op0("pop.alt");         /* drop ctx */
+    inl_jump("jump",done);
+  } /* if */
+  setlabel(invalid);
+  inl_op0("pop.alt");
+  inl_op0("pop.alt");
+  inl_op0("zero.pri");
+  setlabel(done);
+}
+
+/* Allocate the context for one invocation of the enclosing function
+ * and box the captures that exist before the body runs: parameters
+ * are copied into their fields and turned into references, indirect
+ * captures store the pointer they must keep seeing. Plain locals are
+ * boxed at their declaration point instead (see declloc), because
+ * that is where their slot is born. */
+static void inline_emit_alloc(inlinefunc *func)
+{
+  inlinedecl *decl;
+  inlinecapture *cap;
+  int bump=getlabel();
+  int done=getlabel();
+  int ok=getlabel();
+  cell headaddr=inline_arena_addr+(1+func->ctxclass)*sizeof(cell);
+  cell bumpaddr=inline_arena_addr;
+  cell arenaend=inline_arena_addr
+    +(1+INLINE_CLASSES+INLINE_ARENA_CELLS)*sizeof(cell);
+
+  inl_op1("load.pri",headaddr);
+  inl_jump("jzer",bump);
+  inl_op1("stor.s.pri",func->ctxslot);
+  inl_op0("load.i");            /* PRI = next free block */
+  inl_op1("stor.pri",headaddr);
+  inl_jump("jump",done);
+  setlabel(bump);
+  inl_op1("load.pri",bumpaddr);
+  inl_op1("stor.s.pri",func->ctxslot);
+  inl_op1("add.c",inline_class_size(func->ctxclass)*sizeof(cell));
+  inl_op1("const.alt",arenaend);
+  inl_jump("jsleq",ok);
+  inl_op1("halt",8);            /* heap low: arena exhausted */
+  setlabel(ok);
+  inl_op1("stor.pri",bumpaddr);
+  setlabel(done);
+  /* zero the context, then stamp count, class and header offsets */
+  inl_op1("load.s.pri",func->ctxslot);
+  inl_op0("move.alt");          /* ALT = base */
+  inl_op0("zero.pri");
+  inl_op1("fill",func->ctxsize*sizeof(cell));
+  inl_op1("const.pri",((cell)func->ctxclass<<24)|1);
+  inl_op0("stor.i");            /* [base] = count | class << 24 */
+  for(decl=func->decls; decl!=NULL; decl=decl->next) {
+    inl_op1("load.s.pri",func->ctxslot);
+    inl_op1("add.c",inline_header_offset(decl)+sizeof(cell));
+    inl_op0("move.alt");
+    inl_op1("const.pri",inline_header_offset(decl));
+    inl_op0("stor.i");          /* offset back to the base */
+  } /* for */
+  for(cap=func->captures; cap!=NULL; cap=cap->next) {
+    symbol *alias;
+    if(cap->is_static)
+      continue;                 /* stamped at its declaration point */
+    if(cap->is_param) {
+      inl_op1("load.s.pri",cap->param_offset);
+    } else if(cap->kind==2) {
+      /* indirect capture of an outer capture: the alias slot of the
+       * enclosing closure body already holds the pointer */
+      alias=findloc(cap->name);
+      if(alias==NULL)
+        continue;
+      inl_op1("load.s.pri",alias->addr);
+    } else {
+      continue;                 /* plain local: boxed in declloc */
+    } /* if */
+    inl_op0("push.pri");
+    inl_op1("load.s.pri",func->ctxslot);
+    inl_op1("add.c",cap->offset*sizeof(cell));
+    inl_op0("move.alt");
+    inl_op0("pop.pri");
+    inl_op0("stor.i");
+  } /* for */
+}
+
+/* Called from newfunc() after the frame exists and the arguments are
+ * declared. Sets inline_current for the body being parsed and, in the
+ * write pass, emits the prologue: capture aliases for a generated
+ * closure function, context allocation for a function that declares
+ * closures. A function can be both (nested inline). */
+SC_FUNC void inline_prologue(symbol *sym)
+{
+  inlinefunc *owner=NULL;
+  inlinedecl *decl;
+  inlinefunc *func;
+  inlinecapture *cap;
+  int slots=0;
+
+  inline_pass_begin();
+  func=inline_find_func(sym->name,sym->fnumber);
+  inline_current=func;
+  decl=inline_find_decl_by_generated(sym->name,&owner);
+  if(sc_status!=statWRITE && sc_status!=statSKIP)
+    return;
+  if(sc_status==statWRITE && func!=NULL) {
+    /* capture errors found while registering in the first pass are
+     * reported here, where sc_error() no longer suppresses them */
+    for(cap=func->captures; cap!=NULL; cap=cap->next) {
+      if(cap->pending_error!=NULL) {
+        errorset(sSETPOS,cap->pending_line);
+        sc_error(121,cap->name,cap->pending_error);
+        cap->pending_error=NULL;
+        errorset(sEXPRSTART,0);
+      } /* if */
+    } /* for */
+  } /* if */
+  if(decl!=NULL) {
+    /* generated closure function: ALT holds the header address */
+    inline_layout(owner);
+    declared++;                 /* slot for the header address */
+    decl->ctxslot=-(cell)declared*sizeof(cell);
+    slots++;
+    for(cap=owner->captures; cap!=NULL; cap=cap->next) {
+      symbol *alias;
+      int ident=(cap->numdim>0) ? iREFARRAY : iREFERENCE;
+      declared++;
+      slots++;
+      alias=addvariable(cap->name,-(cell)declared*sizeof(cell),ident,
+                        sLOCAL,cap->tag,cap->dim,cap->numdim,
+                        cap->idxtag,0);
+      alias->usage|=uREAD|uWRITTEN;
+      if(cap->is_const) {
+        symbol *cur=alias;
+        do {
+          cur->usage|=uCONST;
+        } while((cur=cur->child)!=NULL);
+      } /* if */
+    } /* for */
+    /* the "stack" opcode returns the old stack pointer in ALT, so
+     * the context address must be saved before allocating slots */
+    inl_op1("stor.s.alt",decl->ctxslot);
+    modstk(-slots*sizeof(cell));
+    slots=1;
+    for(cap=owner->captures; cap!=NULL; cap=cap->next) {
+      symbol *alias=findloc(cap->name);
+      inl_op1("load.s.pri",decl->ctxslot);
+      inl_op1("add.c",cap->offset*sizeof(cell)
+                      -inline_header_offset(decl));
+      if(cap->kind==2)
+        inl_op0("load.i");      /* field holds the real pointer */
+      inl_op1("stor.s.pri",alias->addr);
+      slots++;
+    } /* for */
+  } /* if */
+  if(func!=NULL && func->decls!=NULL) {
+    int extra=0;
+    inline_layout(func);
+    declared++;
+    func->ctxslot=-(cell)declared*sizeof(cell);
+    extra++;
+    for(cap=func->captures; cap!=NULL; cap=cap->next) {
+      if(cap->is_param) {
+        symbol *param=findloc(cap->name);
+        declared++;
+        extra++;
+        if(param!=NULL) {
+          /* the parameter becomes a reference to its context field;
+           * the original frame slot keeps the incoming value, which
+           * the allocation code copies into the field */
+          param->ident=iREFERENCE;
+          param->addr=-(cell)declared*sizeof(cell);
+          param->usage|=uREAD|uWRITTEN;
+        } /* if */
+      } /* if */
+    } /* for */
+    modstk(-extra*sizeof(cell));
+    inline_emit_alloc(func);
+    /* point each boxed parameter at its field before any user code */
+    for(cap=func->captures; cap!=NULL; cap=cap->next) {
+      if(cap->is_param) {
+        symbol *param=findloc(cap->name);
+        if(param!=NULL) {
+          inl_op1("load.s.pri",func->ctxslot);
+          inl_op1("add.c",cap->offset*sizeof(cell));
+          inl_op1("stor.s.pri",param->addr);
+        } /* if */
+      } /* if */
+    } /* for */
+  } /* if */
+  if(declared+1>curfunc->x.stacksize)
+    curfunc->x.stacksize=declared+1;
+}
+
+/* Called from newfunc() when the body is done, to restore the
+ * enclosing function's registry entry (nested inline). */
+SC_FUNC void inline_leave(void)
+{
+  /* inline_current is restored by inline_statement() for nested
+   * bodies; at top level it simply clears */
+  if(inline_body_func==NULL)
+    inline_current=NULL;
+}
+
+static void inline_emit_auto_release(inlinefunc *func,int preserve_pri)
+{
+  if(func==NULL || func->decls==NULL || func->escaped)
+    return;
+  if(sc_status!=statWRITE && sc_status!=statSKIP)
+    return;
+  inline_layout(func);
+  if(preserve_pri)
+    inl_op0("push.pri");
+  inl_op1("load.s.pri",func->ctxslot);
+  inl_op1("add.c",inline_header_offset(func->decls));
+  inline_emit_refcount(-1);
+  if(preserve_pri)
+    inl_op0("pop.pri");
+}
+
+/* Fallthrough end of a function that declares closures. */
+SC_FUNC void inline_epilogue(void)
+{
+  inline_emit_auto_release(inline_current,FALSE);
+}
+
+/* "return" in a function that declares closures: the return value in
+ * PRI survives the release. */
+SC_FUNC void inline_before_return(void)
+{
+  inline_emit_auto_release(inline_current,TRUE);
+}
+
+/* --- captures --- */
+
+static inlinecapture *inline_find_capture(inlinefunc *func,const char *name)
+{
+  inlinecapture *cap;
+  for(cap=func->captures; cap!=NULL; cap=cap->next)
+    if(strcmp(cap->name,name)==0)
+      return cap;
+  return NULL;
+}
+
+static symbol *inline_parent_symbol_in(symbol *tab,const char *name)
+{
+  symbol *sym;
+  for(sym=tab; sym!=NULL; sym=sym->next) {
+    if(strcmp(sym->name,name)!=0)
+      continue;
+    if(sym->parent!=NULL && sym->ident!=iCONSTEXPR)
+      continue;                 /* sub-symbol of a multi-dimensional array */
+    if(sym->ident==iVARIABLE || sym->ident==iREFERENCE
+       || sym->ident==iARRAY || sym->ident==iREFARRAY
+       || sym->ident==iCONSTEXPR)
+      return sym;
+  } /* for */
+  return NULL;
+}
+
+static symbol *inline_parent_symbol(const char *name)
+{
+  return inline_parent_symbol_in(inline_body_parent_tab,name);
+}
+
+SC_FUNC int inline_parent_has_local(const char *name)
+{
+  inlinebodyctx *ctx;
+  for(ctx=inline_body_ctx; ctx!=NULL; ctx=ctx->prev)
+    if(inline_parent_symbol_in(ctx->parent_tab,name)!=NULL)
+      return TRUE;
+  return FALSE;
+}
+
+static symbol *inline_make_alias(inlinecapture *cap)
+{
+  symbol *alias=findloc(cap->name);
+  int ident;
+  if(alias!=NULL)
+    return alias;
+  ident=(cap->numdim>0) ? iREFARRAY : iREFERENCE;
+  declared++;
+  alias=addvariable(cap->name,-(cell)declared*sizeof(cell),ident,sLOCAL,
+                    cap->tag,cap->dim,cap->numdim,cap->idxtag,0);
+  alias->usage|=uREAD|uWRITTEN;
+  if(cap->is_const) {
+    symbol *cur=alias;
+    do {
+      cur->usage|=uCONST;
+    } while((cur=cur->child)!=NULL);
+  } /* if */
+  return alias;
+}
+
+/* Register a capture of a parent local in a function's registry.
+ * Discovery order is kept: the context layout must match between
+ * passes. */
+static inlinecapture *inline_register_capture(inlinefunc *func,
+                                              symbol *parent,
+                                              const char *name)
+{
+  inlinecapture *cap=inline_find_capture(func,name);
+  symbol *cur;
+  int level;
+  if(cap!=NULL)
+    return cap;
+  cap=(inlinecapture*)hook_alloc(sizeof(inlinecapture));
+  memset(cap,0,sizeof(inlinecapture));
+  strcpy(cap->name,name);
+  cap->tag=parent->tag;
+  cap->size=1;
+  cap->is_const=(parent->usage & uCONST)!=0;
+  if(parent->ident==iARRAY || parent->ident==iREFARRAY) {
+    cap->numdim=parent->dim.array.level+1;
+    cur=parent;
+    for(level=0; level<cap->numdim && cur!=NULL; level++) {
+      cap->dim[level]=(int)cur->dim.array.length;
+      cap->idxtag[level]=cur->x.tags.index;
+      cur=cur->child;
+    } /* for */
+  } /* if */
+  if(parent->vclass==sSTATIC) {
+    cap->kind=2;
+    cap->is_static=TRUE;
+  } else if(parent->ident==iARRAY) {
+    cap->kind=1;
+    cap->size=(int)array_totalsize(parent);
+    if(cap->size<=0) {
+      cap->pending_error="its size is not known at compile time";
+      cap->pending_line=fline;
+      cap->size=1;
+      cap->kind=2;
+    } /* if */
+  } else if(parent->ident==iREFARRAY) {
+    cap->kind=2;
+    if(parent->addr>0) {
+      cap->pending_error="array parameters cannot be captured; copy the array to a local first";
+      cap->pending_line=fline;
+      cap->is_param=TRUE;
+      cap->param_offset=parent->addr;
+    } /* if */
+  } else if(parent->ident==iREFERENCE) {
+    cap->kind=2;
+    if(parent->addr>0) {
+      cap->is_param=TRUE;
+      cap->param_offset=parent->addr;
+    } /* if */
+  } else {                      /* iVARIABLE */
+    cap->kind=0;
+    if(parent->addr>0) {
+      cap->is_param=TRUE;
+      cap->param_offset=parent->addr;
+    } /* if */
+  } /* if */
+  if(func->captures==NULL) {
+    func->captures=cap;
+  } else {
+    inlinecapture *tail=func->captures;
+    while(tail->next!=NULL)
+      tail=tail->next;
+    tail->next=cap;
+  } /* if */
+  parent->usage|=uREAD|uWRITTEN;
+  return cap;
+}
+
+/* Register an indirect capture copying the shape of an outer one:
+ * the field holds the pointer the outer alias already holds. */
+static inlinecapture *inline_register_indirect(inlinefunc *func,
+                                               inlinecapture *outer,
+                                               const char *name)
+{
+  inlinecapture *cap=inline_find_capture(func,name);
+  if(cap!=NULL)
+    return cap;
+  cap=(inlinecapture*)hook_alloc(sizeof(inlinecapture));
+  memset(cap,0,sizeof(inlinecapture));
+  strcpy(cap->name,name);
+  cap->kind=2;
+  cap->tag=outer->tag;
+  cap->size=1;
+  cap->numdim=outer->numdim;
+  memcpy(cap->dim,outer->dim,sizeof(cap->dim));
+  memcpy(cap->idxtag,outer->idxtag,sizeof(cap->idxtag));
+  cap->is_const=outer->is_const;
+  if(func->captures==NULL) {
+    func->captures=cap;
+  } else {
+    inlinecapture *tail=func->captures;
+    while(tail->next!=NULL)
+      tail=tail->next;
+    tail->next=cap;
+  } /* if */
+  return cap;
+}
+
+/* Make sure every closure between the body being parsed and the
+ * function that declares "name" captures it, so the pointer chains
+ * through each context. Returns the capture registered in ctx->func,
+ * or NULL when no enclosing function declares the name. */
+static inlinecapture *inline_ensure_capture(inlinebodyctx *ctx,
+                                            const char *name)
+{
+  symbol *parent=inline_parent_symbol_in(ctx->parent_tab,name);
+  inlinecapture *outer;
+  if(parent!=NULL && parent->ident!=iCONSTEXPR)
+    return inline_register_capture(ctx->func,parent,name);
+  if(ctx->prev==NULL)
+    return NULL;
+  outer=inline_ensure_capture(ctx->prev,name);
+  if(outer==NULL)
+    return NULL;
+  return inline_register_indirect(ctx->func,outer,name);
+}
+
+/* Resolve a name inside a closure body that is not a body local: if
+ * it is a local of an enclosing function, capture it. The first pass
+ * registers the capture and creates the alias slot; in the write pass
+ * the prologue has already created every alias, so this only runs
+ * there for names that turn out not to be captures. */
+SC_FUNC symbol *inline_capture_lookup(const char *name)
+{
+  symbol *parent;
+  inlinecapture *cap;
+
+  if(inline_body_ctx==NULL)
+    return NULL;
+  parent=inline_parent_symbol(name);
+  if(parent!=NULL && parent->ident==iCONSTEXPR) {
+    /* a local constant is copied by value into the body */
+    return add_constant((char*)name,parent->addr,sLOCAL,parent->tag);
+  } /* if */
+  cap=inline_ensure_capture(inline_body_ctx,name);
+  if(cap==NULL)
+    return NULL;
+  return inline_make_alias(cap);
+}
+
+/* "inline Name" as a value: the closure slot declared in this
+ * function, with its signature. */
+SC_FUNC symbol *inline_closure_symbol(const char *name,const char **sig)
+{
+  symbol *sym=findloc((char*)name);
+  *sig=NULL;
+  if(sym==NULL || !inline_is_func_tag(sym->tag))
+    return NULL;
+  *sig=inline_funcvar_signature(sym);
+  return sym;
+}
+
+/* A throwaway function symbol whose argument list matches a closure
+ * signature, so callfunction() can stage and check the arguments of
+ * an indirect call exactly like a direct one. Allocated per call
+ * site and deliberately not freed: nested closure calls rebuild
+ * their own dummy while the outer call is still being staged. */
+SC_FUNC symbol *inline_dummy_function(const char *sig,const char *name)
+{
+  symbol *sym=(symbol*)hook_alloc(sizeof(symbol));
+  inlinedummy *node=(inlinedummy*)hook_alloc(sizeof(inlinedummy));
+  node->sym=sym;
+  node->next=inline_dummies;
+  inline_dummies=node;
+  arginfo *args;
+  const char *params;
+  int count=0;
+  int i;
+
+  memset(sym,0,sizeof(symbol));
+  strcpy(sym->name,name);
+  sym->ident=iFUNCTN;
+  sym->vclass=sGLOBAL;
+  sym->usage=uDEFINE|uREAD|uPROTOTYPED;
+  sym->fnumber=-1;
+  sym->numrefers=1;
+  sym->refer=(symbol**)hook_alloc(sizeof(symbol*));
+  sym->refer[0]=NULL;
+  if(sig!=NULL && sig[0]=='f')
+    sym->tag=pc_addtag("Float");
+  else if(sig!=NULL && sig[0]=='b')
+    sym->tag=pc_addtag("bool");
+  else
+    sym->tag=0;
+  params=(sig!=NULL) ? strchr(sig,':') : NULL;
+  params=(params!=NULL) ? params+1 : "";
+  if(sig!=NULL && strcmp(sig,"*")==0)
+    count=1;
+  else
+    count=(int)strlen(params);
+  args=(arginfo*)hook_alloc(sizeof(arginfo)*(count+1));
+  memset(args,0,sizeof(arginfo)*(count+1));
+  for(i=0; i<count; i++) {
+    int *tags=(int*)hook_alloc(sizeof(int));
+    snprintf(args[i].name,sizeof(args[i].name),"arg%d",i);
+    args[i].numtags=1;
+    args[i].tags=tags;
+    if(sig!=NULL && strcmp(sig,"*")==0) {
+      args[i].ident=iVARIABLE;
+      tags[0]=pc_addtag((char*)"Func");
+      continue;
+    } /* if */
+    switch(params[i]) {
+    case 'f':
+      args[i].ident=iVARIABLE;
+      tags[0]=pc_addtag("Float");
+      break;
+    case 'b':
+      args[i].ident=iVARIABLE;
+      tags[0]=pc_addtag("bool");
+      break;
+    case 'r':
+      args[i].ident=iREFERENCE;
+      tags[0]=0;
+      break;
+    case 's':
+      args[i].ident=iREFARRAY;
+      args[i].usage=uCONST;
+      args[i].numdim=1;
+      args[i].dim[0]=0;
+      tags[0]=0;
+      break;
+    case 'a':
+      args[i].ident=iREFARRAY;
+      args[i].numdim=1;
+      args[i].dim[0]=0;
+      tags[0]=0;
+      break;
+    case 'c':
+      args[i].ident=iVARIABLE;
+      tags[0]=pc_addtag("Func");
+      break;
+    default:                    /* 'i' */
+      args[i].ident=iVARIABLE;
+      tags[0]=0;
+      break;
+    } /* switch */
+  } /* for */
+  sym->dim.arglist=args;
+  return sym;
+}
+
+static void inline_build_signature(inlinedecl *decl,symbol *generated)
+{
+  char params[INLINE_SIGMAX];
+  int count=0;
+  int i;
+  arginfo *arg=generated->dim.arglist;
+
+  params[0]='\0';
+  for(i=0; arg!=NULL && arg[i].ident!=0; i++) {
+    char letter;
+    if(arg[i].ident==iVARARGS) {
+      sc_error(119,"closure parameters cannot be variadic");
+      continue;
+    } /* if */
+    if(arg[i].hasdefault)
+      sc_error(119,"closure parameters cannot have default values");
+    if(arg[i].ident==iREFERENCE)
+      letter='r';
+    else if(arg[i].ident==iREFARRAY)
+      letter=((arg[i].usage & uCONST)!=0) ? 's' : 'a';
+    else
+      letter=inline_tag_letter(arg[i].numtags>0 ? arg[i].tags[0] : 0);
+    if(count<INLINE_SIGMAX-4) {
+      params[count++]=letter;
+      params[count]='\0';
+    } /* if */
+  } /* for */
+  snprintf(decl->sig,sizeof(decl->sig),"%c:%s",
+           inline_tag_letter(generated->tag),params);
+}
+
+/* Parse one "inline Name(params) { body }" declaration statement.
+ * The keyword has already been consumed by statement(). The body is
+ * parsed as a generated stock function with the enclosing locals
+ * visible for capture; execution jumps over it, and the closure slot
+ * is stamped with the header address afterwards. */
+SC_FUNC int inline_statement(int allow_decl)
+{
+  int tok;
+  int tag=0;
+  cell val;
+  char *str;
+  char name[sNAMEMAX+1];
+  char generated[sNAMEMAX+1];
+  inlinefunc *func;
+  inlinedecl *decl;
+  symbol *slot;
+  symbol *gensym;
+  cell slotaddr;
+  int endlabel;
+  int index;
+  /* saved parser state of the enclosing function */
+  symbol *save_tab;
+  int save_declared,save_rettype,save_lastst,save_nestlevel;
+  int save_curstates,save_endless;
+  int *save_wqptr;
+  inlinefunc *save_current,*save_body_func;
+  symbol *save_curfunc;
+  int save_status;
+  cell save_cidx,save_glbdecl;
+  symbol *save_body_tab;
+  inlinedecl *save_body_decl;
+
+  inline_pass_begin();
+  if(!allow_decl) {
+    sc_error(119,"declaration is only valid in a block");
+    lexclr(TRUE);
+    return tINLINE;
+  } /* if */
+  if(curfunc==NULL) {
+    sc_error(119,"declaration is only valid inside a function");
+    lexclr(TRUE);
+    return tINLINE;
+  } /* if */
+  if(curfunc->states!=NULL || (curfunc->flags & flagNAKED)!=0) {
+    sc_error(119,"declaration is not supported in a state or naked function");
+    lexclr(TRUE);
+    return tINLINE;
+  } /* if */
+  tok=lex(&val,&str);
+  if(tok==tLABEL) {
+    char tagname[sNAMEMAX+1];
+    strcpy(tagname,str);
+    tag=pc_addtag(tagname);
+    tok=lex(&val,&str);
+  } /* if */
+  if(tok!=tSYMBOL) {
+    sc_error(119,"declaration needs a name, a parameter list and a body");
+    lexclr(TRUE);
+    return tINLINE;
+  } /* if */
+  strcpy(name,str);
+  if(findloc(name)!=NULL
+     && findloc(name)->compound==pc_nestlevel)
+    sc_error(21,name);          /* symbol already defined */
+
+  func=inline_get_func(curfunc->name,curfunc->fnumber);
+  inline_current=func;
+  /* the generated name comes from the same counter as hook links, in
+   * both passes, so later generated names stay in step */
+  hook_make_name(generated,name);
+  index=func->seen_decls++;
+  decl=func->decls;
+  while(decl!=NULL && index>0) {
+    decl=decl->next;
+    index--;
+  } /* while */
+  if(decl==NULL) {
+    decl=(inlinedecl*)hook_alloc(sizeof(inlinedecl));
+    memset(decl,0,sizeof(inlinedecl));
+    strcpy(decl->name,name);
+    strcpy(decl->generated,generated);
+    if(func->decls==NULL) {
+      func->decls=decl;
+    } else {
+      inlinedecl *tail=func->decls;
+      while(tail->next!=NULL)
+        tail=tail->next;
+      tail->next=decl;
+    } /* if */
+  } else {
+    strcpy(generated,decl->generated);
+  } /* if */
+  hook_register_generated(generated,name);
+
+  /* the closure slot: a Func: local holding the header address,
+   * zero until the declaration statement runs */
+  declared++;
+  slotaddr=-(cell)declared*sizeof(cell);
+  slot=addvariable(name,slotaddr,iVARIABLE,sLOCAL,pc_addtag((char*)"Func"),
+                   NULL,0,NULL,pc_nestlevel);
+  slot->usage|=uDEFINE|uCONST;  /* the name is a declaration, not a variable */
+  modstk(-(int)sizeof(cell));
+  inl_op0("zero.pri");
+  inl_op1("stor.s.pri",slotaddr);
+  if(declared+1>curfunc->x.stacksize)
+    curfunc->x.stacksize=declared+1;
+
+  gensym=fetchfunc(generated,tag);
+  if(gensym!=NULL) {
+    gensym->usage|=uREAD;       /* the body must exist: the header
+                                 * points at it once declared */
+    gensym->flags|=flagHOOKGEN;
+  } /* if */
+
+  endlabel=getlabel();
+  jumplabel(endlabel);
+
+  /* pending literals of the enclosing function belong to addresses
+   * already emitted; dump them before the body reuses the pool */
+  if(litidx>0) {
+    glb_declared+=litidx;
+    begdseg();
+    dumplits();
+    litidx=0;
+    begcseg();
+  } /* if */
+
+  save_tab=loctab.next;
+  save_declared=declared;
+  save_rettype=rettype;
+  save_lastst=lastst;
+  save_nestlevel=pc_nestlevel;
+  save_curstates=sc_curstates;
+  save_endless=endlessloop;
+  save_wqptr=wqptr;
+  save_current=inline_current;
+  save_body_func=inline_body_func;
+  save_body_tab=inline_body_parent_tab;
+  save_body_decl=inline_body_decl;
+  save_curfunc=curfunc;
+  save_status=sc_status;
+  save_cidx=code_idx;
+  save_glbdecl=glb_declared;
+
+  loctab.next=NULL;
+  pc_nestlevel=0;
+  sc_curstates=0;
+  endlessloop=0;
+  wqptr=wq;
+  inline_body_func=func;
+  inline_body_parent_tab=save_tab;
+  inline_body_decl=decl;
+  {
+    inlinebodyctx ctx;
+    ctx.func=func;
+    ctx.parent_tab=save_tab;
+    ctx.prev=inline_body_ctx;
+    inline_body_ctx=&ctx;
+    if(!newfunc(generated,tag,FALSE,FALSE,TRUE)) {
+      sc_error(119,"declaration needs a parameter list and a body");
+      lexclr(TRUE);
+      litidx=0;
+    } /* if */
+    inline_body_ctx=ctx.prev;
+  }
+
+  loctab.next=save_tab;
+  declared=save_declared;
+  rettype=save_rettype;
+  lastst=save_lastst;
+  pc_nestlevel=save_nestlevel;
+  sc_curstates=save_curstates;
+  endlessloop=save_endless;
+  wqptr=save_wqptr;
+  inline_current=save_current;
+  inline_body_func=save_body_func;
+  inline_body_parent_tab=save_body_tab;
+  inline_body_decl=save_body_decl;
+  curfunc=save_curfunc;
+  if(save_status==statSKIP) {
+    /* the enclosing function is unused and skipped: the generated
+     * body was parsed inside that skip, and its newfunc() must not
+     * turn writing back on or rewind the counters */
+    sc_status=statSKIP;
+    code_idx=save_cidx;
+    glb_declared=save_glbdecl;
+  } /* if */
+
+  gensym=findglb(generated,sGLOBAL);
+  if(gensym!=NULL)
+    inline_build_signature(decl,gensym);
+  inline_register_funcvar(slot,decl->sig,curfunc);
+
+  setlabel(endlabel);
+  if(sc_status==statWRITE || sc_status==statSKIP) {
+    inline_layout(func);
+    /* stamp the header with the body address and publish the value */
+    inl_op1("load.s.pri",func->ctxslot);
+    inl_op1("add.c",inline_header_offset(decl));
+    inl_op0("move.alt");
+    inl_op1("const.pri",(gensym!=NULL) ? gensym->addr : 0);
+    inl_op0("stor.i");
+    inl_op1("load.s.pri",func->ctxslot);
+    inl_op1("add.c",inline_header_offset(decl));
+    inl_op1("stor.s.pri",slotaddr);
+    {
+      /* a body that captures its own closure name (recursion), or a
+       * sibling closure, reads it from the context field */
+      inlinecapture *cap=inline_find_capture(func,name);
+      if(cap!=NULL && cap->kind==0) {
+        inl_op1("load.s.pri",func->ctxslot);
+        inl_op1("add.c",cap->offset*sizeof(cell));
+        inl_op0("move.alt");
+        inl_op1("load.s.pri",slotaddr);
+        inl_op0("stor.i");
+      } /* if */
+    }
+  } /* if */
+  return tINLINE;
+}
+
+/* Emit the indirect call after callfunction() has pushed the
+ * arguments and the byte count. The closure value sits below the
+ * arguments on the stack; it becomes ALT (the context) while its
+ * header cell becomes PRI (the code address) for "call.pri". A zero
+ * or released closure halts instead of jumping into the void. */
+SC_FUNC void inline_emit_indirect_call(int nargs)
+{
+  int haltlabel=getlabel();
+  int donelabel=getlabel();
+  inl_op1("lctrl",4);           /* PRI = STK */
+  inl_op1("add.c",(nargs+1)*sizeof(cell));
+  inl_op0("load.i");            /* PRI = closure value */
+  inl_jump("jzer",haltlabel);
+  inl_op0("move.alt");          /* ALT = context header */
+  inl_op0("load.i");            /* PRI = code address */
+  inl_jump("jzer",haltlabel);
+  inl_op0("call.pri");
+  inl_jump("jump",donelabel);
+  setlabel(haltlabel);
+  inl_op1("halt",5);            /* memory access: dead closure */
+  setlabel(donelabel);
+  /* "retn" already removed the arguments and the byte count; only
+   * the closure value cell saved below them remains */
+  inl_op1("stack",sizeof(cell));
+}
+
+/* Emit inline_claim / inline_release after callfunction() pushed
+ * the single argument and the byte count. */
+SC_FUNC void inline_emit_builtin(int kind)
+{
+  inl_op1("lctrl",4);           /* PRI = STK */
+  inl_op1("add.c",sizeof(cell));
+  inl_op0("load.i");            /* PRI = closure value */
+  inline_emit_refcount((kind==2) ? 1 : -1);
+  inl_op1("stack",2*sizeof(cell));
+}
+
+/* The capture (if any) that a local declaration in the function
+ * being parsed must be boxed into, in the write pass. Used by
+ * declloc(); NULL in the first pass, where captures are not known
+ * yet at the declaration point. */
+static inlinecapture *inline_capture_for_local(const char *name)
+{
+  if(sc_status!=statWRITE && sc_status!=statSKIP)
+    return NULL;
+  if(inline_current==NULL)
+    return NULL;
+  return inline_find_capture(inline_current,name);
+}
+
+/* Box a plain local into its context field at its declaration point:
+ * the slot holds the field address from now on. */
+static void inline_emit_box_pointer(inlinecapture *cap,cell slotaddr)
+{
+  inl_op1("load.s.pri",inline_current->ctxslot);
+  inl_op1("add.c",cap->offset*sizeof(cell));
+  inl_op1("stor.s.pri",slotaddr);
+}
+
 #if !defined NO_MAIN
 
 #if defined __TURBOC__ && !defined __32BIT__
@@ -2480,6 +3980,7 @@ cleanup:
   delete_autolisttable();
   delete_heaplisttable();
   hook_delete();
+  inline_delete();
   if (errnum!=0) {
     if (strempty(errfname))
       pc_printf("\n%d Error%s.\n",errnum,(errnum>1) ? "s" : "");
@@ -2594,6 +4095,7 @@ static void resetglobals(void)
   emit_flags=0;
   emit_stgbuf_idx=-1;
   hook_reset();         /* rebuild hook owners/counters in every pass */
+  inline_reset();       /* closure registry survives; per-pass state resets */
 }
 
 static void initglobals(void)
@@ -3291,14 +4793,14 @@ static void setconstants(void)
 
   add_builtin_constant("__Pawn",VERSION_INT,sGLOBAL,0);
   add_builtin_constant("__PawnBuild",VERSION_BUILD,sGLOBAL,0);
-  /* The Neon version of this fork, separate from the Pawn version above:
-   * scripts detect Neon additions through these constants (or through
+  /* The Gato version of this fork, separate from the Pawn version above:
+   * scripts detect Gato additions through these constants (or through
    * "defined" on the syntax itself), never by moving __Pawn.  The
    * counting and increment rules live in VERSIONING.md. */
-  add_builtin_constant("__neon_major__",NEON_VERSION_MAJOR,sGLOBAL,0);
-  add_builtin_constant("__neon_minor__",NEON_VERSION_MINOR,sGLOBAL,0);
-  add_builtin_constant("__neon_patch__",NEON_VERSION_PATCH,sGLOBAL,0);
-  add_builtin_constant("__neon_build__",NEON_VERSION_BUILD,sGLOBAL,0);
+  add_builtin_constant("__gato_major__",GATO_VERSION_MAJOR,sGLOBAL,0);
+  add_builtin_constant("__gato_minor__",GATO_VERSION_MINOR,sGLOBAL,0);
+  add_builtin_constant("__gato_patch__",GATO_VERSION_PATCH,sGLOBAL,0);
+  add_builtin_constant("__gato_build__",GATO_VERSION_BUILD,sGLOBAL,0);
   line_sym=add_builtin_constant("__line",0,sGLOBAL,0);
   add_builtin_constant("__compat",pc_compat,sGLOBAL,0);
 
@@ -3484,6 +4986,31 @@ static void parse(void)
         litidx=0;               /* drop the literal queue too */
       } /* if */
       break;
+    case tINLINE: {
+      /* closures only exist inside a function; skip the declaration,
+       * including a balanced body, so the mistake reports once */
+      int depth=0;
+      int started=FALSE;
+      sc_error(119,"declaration is only valid inside a function");
+      while(freading) {
+        int skiptok=lex(&val,&str);
+        if(skiptok=='{') {
+          depth++;
+          started=TRUE;
+        } else if(skiptok=='}') {
+          if(!started) {
+            lexpush();
+            break;
+          } /* if */
+          if(--depth==0)
+            break;
+        } else if(!started && (skiptok==tTERM || skiptok==tENDEXPR)) {
+          break;
+        } /* if */
+      } /* while */
+      litidx=0;
+      break;
+    } /* case */
     case tHOOKFN:
       parse_hookfn();
       break;
@@ -3830,6 +5357,7 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
   short filenum;
   symbol *sym;
   constvalue_root *enumroot=NULL;
+  char funcsig[64];
   #if !defined NDEBUG
     cell glbdecl=0;
   #endif
@@ -3841,11 +5369,17 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
     size=1;                             /* single size (no array) */
     numdim=0;                           /* no dimensions */
     ident=iVARIABLE;
+    funcsig[0]='\0';
     if (firstname!=NULL) {
       assert(strlen(firstname)<=sNAMEMAX);
       strcpy(name,firstname);           /* save symbol name */
       tag=firsttag;
       firstname=NULL;
+      if (strcmp(inline_pending_name,name)==0) {
+        strcpy(funcsig,inline_pending_sig);
+        inline_pending_name[0]='\0';
+        inline_pending_sig[0]='\0';
+      } /* if */
     } else {
       tag=pc_addtag(NULL);
       if (matchtoken(t__PRAGMA))
@@ -3855,6 +5389,8 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
       assert(strlen(str)<=sNAMEMAX);
       strcpy(name,str);                 /* save symbol name */
     } /* if */
+    if (funcsig[0]=='\0' && inline_is_func_tag(tag))
+      inline_parse_signature(funcsig,sizeof(funcsig));
     ispublic=fpublic;
     if (name[0]==PUBLIC_CHAR) {
       ispublic=TRUE;                    /* implicitly public variable */
@@ -4049,6 +5585,8 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
     } /* if */
     assert(sym!=NULL);
     sc_curstates=0;
+    if (funcsig[0]!='\0')
+      inline_register_funcvar(sym,funcsig,NULL);
     if (ispublic)
       sym->usage|=uPUBLIC;
     if (fconst) {
@@ -4104,10 +5642,16 @@ static int declloc(int fstatic)
   int staging_start;
   int explicit_init;    /* is the variable explicitly initialized? */
   int suppress_w240=FALSE;
+  char funcsig[64];
+  inlinecapture *cap;
+  int boxed;
 
   fconst=matchtoken(tCONST);
   do {
     ident=iVARIABLE;
+    funcsig[0]='\0';
+    cap=NULL;
+    boxed=FALSE;
     size=1;
     numdim=0;                           /* no dimensions */
     if (matchtoken(t__PRAGMA))
@@ -4122,6 +5666,8 @@ static int declloc(int fstatic)
     strcpy(name,str);                   /* save symbol name */
     if (name[0]==PUBLIC_CHAR)
       sc_error(56,name);                   /* local variables cannot be public */
+    if (inline_is_func_tag(tag))
+      inline_parse_signature(funcsig,sizeof(funcsig));
     /* Note: block locals may be named identical to locals at higher
      * compound blocks (as with standard C); so we must check (and add)
      * the "nesting level" of local variables to verify the
@@ -4162,6 +5708,10 @@ static int declloc(int fstatic)
       if (numdim==1)
         dim[0]=(int)size;
     } /* if */
+    /* a captured local lives in the closure context: its slot holds
+     * the field address, and the variable becomes a reference */
+    cap=inline_capture_for_local(name);
+    boxed=(cap!=NULL && !fstatic && cap->kind!=2);
     /* reserve memory (on the stack) for the variable */
     if (fstatic) {
       /* write zeros for uninitialized fields */
@@ -4170,8 +5720,11 @@ static int declloc(int fstatic)
       sym=addvariable(name,(cur_lit+glb_declared)*sizeof(cell),ident,sSTATIC,
                       tag,dim,numdim,idxtag,pc_nestlevel);
     } else {
-      declared+=(int)size;      /* variables are put on stack, adjust "declared" */
-      sym=addvariable(name,-declared*sizeof(cell),ident,sLOCAL,
+      int reserve=boxed ? 1 : (int)size;
+      int symident=boxed ? ((ident==iARRAY) ? iREFARRAY : iREFERENCE)
+                         : ident;
+      declared+=reserve;        /* variables are put on stack, adjust "declared" */
+      sym=addvariable(name,-declared*sizeof(cell),symident,sLOCAL,
                       tag,dim,numdim,idxtag,pc_nestlevel);
       if (ident==iVARIABLE) {
         assert(!staging);
@@ -4180,7 +5733,9 @@ static int declloc(int fstatic)
         staging_start=stgidx;
       } /* if */
       markexpr(sLDECL,name,-declared*sizeof(cell)); /* mark for better optimization */
-      modstk(-(int)size*sizeof(cell));
+      modstk(-reserve*(int)sizeof(cell));
+      if (boxed)
+        inline_emit_box_pointer(cap,-declared*sizeof(cell));
       assert(curfunc!=NULL);
       assert((curfunc->usage & uNATIVE)==0);
       if (curfunc->x.stacksize<declared+1)
@@ -4189,6 +5744,20 @@ static int declloc(int fstatic)
     /* now that we have reserved memory for the variable, we can proceed
      * to initialize it */
     assert(sym!=NULL);          /* we declared it, it must be there */
+    if (funcsig[0]!='\0')
+      inline_register_funcvar(sym,funcsig,curfunc);
+    if (cap!=NULL) {
+      sym->usage|=uREAD|uWRITTEN; /* the closure reads and writes it */
+      suppress_w240=TRUE;
+      if (fstatic && (sc_status==statWRITE || sc_status==statSKIP)) {
+        /* stamp the static address into the context field */
+        inl_op1("load.s.pri",inline_current->ctxslot);
+        inl_op1("add.c",cap->offset*sizeof(cell));
+        inl_op0("move.alt");
+        inl_op1("const.pri",sym->addr);
+        inl_op0("stor.i");
+      } /* if */
+    } /* if */
     if (fconst) {
       symbol *cur=sym;
       do {
@@ -4213,7 +5782,7 @@ static int declloc(int fstatic)
         } /* if */
         /* now try to save the value (still in PRI) in the variable */
         lval.sym=sym;
-        lval.ident=iVARIABLE;
+        lval.ident=boxed ? iREFERENCE : iVARIABLE;
         lval.constval=0;
         lval.tag=tag;
         suppress_w240 |= check_userop(NULL,ctag,lval.tag,2,NULL,&ctag);
@@ -4223,6 +5792,8 @@ static int declloc(int fstatic)
         stgout(staging_start);
         stgset(FALSE);
         check_tagmismatch(tag,ctag,TRUE,-1);
+        if (funcsig[0]!='\0' && explicit_init)
+          inline_check_signature(name,funcsig,pc_expr_funcsig);
         /* if the variable was not explicitly initialized, reset the
          * "uWRITTEN" flag that store() set */
         if (!explicit_init)
@@ -5474,7 +7045,8 @@ static void check_reparse(symbol *sym)
    * been incorrectly flagged (as the return tag was unknown at the time of
    * the call)
    */
-  if ((sym->usage & (uPROTOTYPED | uREAD))==uREAD && sym->tag!=0) {
+  if ((sym->usage & (uPROTOTYPED | uREAD))==uREAD && sym->tag!=0
+      && (sym->flags & flagHOOKGEN)==0) {
     int curstatus=sc_status;
     sc_status=statWRITE;  /* temporarily set status to WRITE, so the warning isn't blocked */
     sc_error(208);
@@ -5554,9 +7126,16 @@ static void funcstub(int fnative)
     } /* if */
     strcpy(symbolname,str);
   } /* if */
-  needtoken('(');               /* only functions may be native/forward */
-
-  sym=fetchfunc(symbolname,tag);/* get a pointer to the function entry */
+  {
+    char retsig[64];
+    retsig[0]='\0';
+    if (inline_is_func_tag(tag))
+      inline_parse_signature(retsig,sizeof(retsig));
+    needtoken('(');             /* only functions may be native/forward */
+    sym=fetchfunc(symbolname,tag);/* get a pointer to the function entry */
+    if (sym!=NULL && retsig[0]!='\0')
+      inline_register_funcvar(sym,retsig,NULL);
+  }
   if (sym==NULL)
     return;
   if (fnative) {
@@ -5721,9 +7300,24 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
       strcpy(symbolname,str);
     } /* if */
   } /* if */
-  /* check whether this is a function or a variable declaration */
-  if (!matchtoken('('))
-    return FALSE;
+  /* a function returning a closure declares its signature after the
+   * name: "stock Func:MakeCounter<i>()" */
+  {
+    char retsig[64];
+    retsig[0]='\0';
+    if (inline_is_func_tag(tag))
+      inline_parse_signature(retsig,sizeof(retsig));
+    if (!matchtoken('(')) {
+      strcpy(inline_pending_sig,retsig);
+      strcpy(inline_pending_name,symbolname);
+      return FALSE;
+    } /* if */
+    if (retsig[0]!='\0') {
+      symbol *retsym=fetchfunc(symbolname,tag);
+      if (retsym!=NULL)
+        inline_register_funcvar(retsym,retsig,NULL);
+    } /* if */
+  }
   /* so it is a function, proceed */
   funcline=fline;               /* save line at which the function is defined */
   if (symbolname[0]==PUBLIC_CHAR) {
@@ -5821,13 +7415,21 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   insert_dbgline(funcline);
   setline(FALSE);
   if (sc_alignnext) {
+    /* a generated closure function receives its context in ALT;
+     * frame alignment must not clobber it */
+    int savealt=inline_is_generated(sym->name);
+    if (savealt)
+      pushreg(sALT);
     alignframe(sc_dataalign);
+    if (savealt)
+      popreg(sALT);
     sc_alignnext=FALSE;
   } /* if */
   declared=0;           /* number of local cells */
   rettype=(sym->usage & uRETVALUE);      /* set "return type" variable */
   curfunc=sym;
   define_args();        /* add the symbolic info for the function arguments */
+  inline_prologue(sym); /* closure aliases and/or context allocation */
   #if !defined SC_LIGHT
     if (matchtoken('{')) {
       lexpush();
@@ -5856,6 +7458,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
     declared=0;
   } /* if */
   if (!isterminal(lastst) && lastst!=tGOTO && (sym->flags & flagNAKED)==0) {
+    inline_epilogue();  /* release a non-escaping closure context */
     destructsymbols(&loctab,0);
     ldconst(0,sPRI);
     ffret(strcmp(sym->name,uENTRYFUNC)!=0);
@@ -5894,6 +7497,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   testsymbols(&loctab,0,TRUE,TRUE);     /* test for unused arguments and labels */
   delete_symbols(&loctab,0,TRUE,TRUE);  /* clear local variables queue */
   assert(loctab.next==NULL);
+  inline_leave();
   curfunc=NULL;
   if (sc_status==statSKIP) {
     sc_status=statWRITE;
@@ -6042,7 +7646,13 @@ static int declargs(symbol *sym,int chkshadow)
          *   base + 3*sizeof(cell)  == first argument of the function
          * So the offset of each argument is "(argcnt+3) * sizeof(cell)".
          */
+        inline_arg_sig[0]='\0';
         doarg(name,ident,(argcnt+3)*sizeof(cell),tags,numtags,fpublic,fconst,!!(sym->dim.arglist[argcnt].usage & uWRITTEN),chkshadow,&arg);
+        if (inline_arg_sig[0]!='\0') {
+          symbol *argsym=findloc(name);
+          if (argsym!=NULL)
+            inline_register_funcvar(argsym,inline_arg_sig,sym);
+        } /* if */
         if (fpublic && arg.hasdefault)
           sc_error(59,name);       /* arguments of a public function may not have a default value */
         if ((sym->usage & uPROTOTYPED)==0) {
@@ -6170,6 +7780,8 @@ static void doarg(char *name,int ident,int offset,int tags[],int numtags,
   arg->defvalue.val=0;          /* clear */
   arg->defvalue_tag=0;
   arg->numdim=0;
+  if (numtags>0 && inline_is_func_tag(tags[0]))
+    inline_parse_signature(inline_arg_sig,sizeof(inline_arg_sig));
   if (matchtoken('[')) {
     if (ident==iREFERENCE)
       sc_error(67,name);           /* illegal declaration ("&name[]" is unsupported) */
@@ -7533,6 +9145,9 @@ static void statement(int *lastindent,int allow_decl)
   case tSTATE:
     dostate();
     lastst=tSTATE;
+    break;
+  case tINLINE:
+    lastst=inline_statement(allow_decl);
     break;
   case tCONST:
     decl_const(sLOCAL);
@@ -9984,6 +11599,10 @@ static void doreturn(void)
       check_userop(NULL,tag,curfunc->tag,2,NULL,&tag);
     /* check tagname with function tagname */
     check_tagmismatch(curfunc->tag,tag,TRUE,-1);
+    if (inline_is_func_tag(curfunc->tag))
+      inline_check_signature(curfunc->name,
+                             inline_funcvar_signature(curfunc),
+                             pc_expr_funcsig);
   } else {
     /* this return statement contains no expression */
     ldconst(0,sPRI);
@@ -9995,6 +11614,7 @@ static void doreturn(void)
     } /* if */
     rettype|=uRETNONE;                  /* function does not return anything */
   } /* if */
+  inline_before_return();               /* release a non-escaping context */
   destructsymbols(&loctab,0);           /* call destructor for *all* locals */
   modstk((int)declared*sizeof(cell));   /* end of function, remove *all*
                                          * local variables */

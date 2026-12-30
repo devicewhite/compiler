@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+inline_capture_error.pwn(5) : error 121: "arr" cannot be captured by an inline closure (array parameters cannot be captured; copy the array to a local first)
+  """
+}

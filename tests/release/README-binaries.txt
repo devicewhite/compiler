@@ -1,4 +1,4 @@
-Pawn compiler 3.10.11 - hookfn / hookcb / __args__ (Neon 2.0.6.54)
+Pawn compiler 3.10.11 - hookfn / hookcb / __args__ / inline closures (Gato 2.1.6.56)
 ==================================================
 
 Each folder is a self-contained pawncc for one platform:
@@ -15,9 +15,9 @@ compiler library is linked in statically.
 All three emit 32-bit-cell .amx files (sNAMEMAX=63, like the
 official open.mp build), so the output runs on SA-MP / open.mp
 servers as usual.  The Pawn version stays at the official 3.10.11
-and the AMX file format is unchanged; this fork carries the Neon
-version separately, exposed to scripts as __neon_major__/__neon_minor__/
-__neon_patch__/__neon_build__ (see VERSIONING.md in the repository).
+and the AMX file format is unchanged; this fork carries the Gato
+version separately, exposed to scripts as __gato_major__/__gato_minor__/
+__gato_patch__/__gato_build__ (see VERSIONING.md in the repository).
 
 Usage:
   pawncc gamemode.pwn

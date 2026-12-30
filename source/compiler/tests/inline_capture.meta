@@ -1,0 +1,15 @@
+{
+  'test_type': 'runtime',
+  'output': """
+immediate=42 total=42
+
+applied=142 total=142
+
+seen=8
+
+sum=139 name=XeviceBlack nums1=99
+
+inline_capture.amx returns 0
+  """,
+  'should_fail': False
+}

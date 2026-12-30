@@ -1,0 +1,13 @@
+{
+  'test_type': 'runtime',
+  'output': """
+nested=11
+
+rec=5 depth=6
+
+loop=12502500
+
+inline_nested.amx returns 0
+  """,
+  'should_fail': False
+}

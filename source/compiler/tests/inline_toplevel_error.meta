@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+inline_toplevel_error.pwn(1) : error 119: "inline" declaration is only valid inside a function
+  """
+}

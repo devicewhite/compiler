@@ -9,16 +9,16 @@ set(VERSION_MAJOR 3)
 # The Pawn version stays at the official 3.10.11: includes read it
 # through __Pawn/__PawnBuild and gate features on it (open.mp stdlib:
 # build >= 11; 0 means the old compiler), so our additions must not
-# move it.  The Neon version lives in the NEON_VERSION_* values
-# below and is exposed to scripts as __neon_major__/__neon_minor__/__neon_patch__/
-# __neon_build__.  See VERSIONING.md for how the initial numbers were
+# move it.  The Gato version lives in the GATO_VERSION_* values
+# below and is exposed to scripts as __gato_major__/__gato_minor__/__gato_patch__/
+# __gato_build__.  See VERSIONING.md for how the initial numbers were
 # counted from this fork's history and how they move from here.
 set(VERSION_MINOR 10)
 set(VERSION_BUILD 11)
-set(NEON_VERSION_MAJOR 2)
-set(NEON_VERSION_MINOR 0)
-set(NEON_VERSION_PATCH 6)
-set(NEON_VERSION_BUILD 54)
+set(GATO_VERSION_MAJOR 2)
+set(GATO_VERSION_MINOR 1)
+set(GATO_VERSION_PATCH 6)
+set(GATO_VERSION_BUILD 56)
 set(VERSION ${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_BUILD})
 set(VERSION_STR ${VERSION})
 math(EXPR VERSION_INT "${VERSION_MAJOR} << 8 | ${VERSION_MINOR}")

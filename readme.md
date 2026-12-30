@@ -1,33 +1,34 @@
-# Neon Pawn Compiler
+# Gato Pawn Compiler
 
-[![Tests](https://github.com/devicewhite/compiler/actions/workflows/tests.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/tests.yml)
-[![Integration (open.mp server)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml)
-[![Simulated server](https://github.com/devicewhite/compiler/actions/workflows/simserver.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/simserver.yml)
-[![Release binaries](https://github.com/devicewhite/compiler/actions/workflows/release.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/release.yml)
+[![Tests](https://github.com/devicewhite/compiler/actions/workflows/tests.yml/badge.svg?branch=gato)](https://github.com/devicewhite/compiler/actions/workflows/tests.yml)
+[![Integration (open.mp server)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml/badge.svg?branch=gato)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml)
+[![Simulated server](https://github.com/devicewhite/compiler/actions/workflows/simserver.yml/badge.svg?branch=gato)](https://github.com/devicewhite/compiler/actions/workflows/simserver.yml)
+[![Release binaries](https://github.com/devicewhite/compiler/actions/workflows/release.yml/badge.svg?branch=gato)](https://github.com/devicewhite/compiler/actions/workflows/release.yml)
 
-Neon is a fork of the
+Gato is a fork of the
 [open.mp Pawn compiler](https://github.com/openmultiplayer/compiler)
-that adds native hooking to the language: `hookfn` for functions,
-`hookcb` for callbacks, `__args__` for variadic forwarding, a
+that adds native hooking and closures to the language: `hookfn`
+for functions, `hookcb` for callbacks, `__args__` for variadic
+forwarding, `inline` closures with capture by reference, a
 `#module` directive for generated names, and its own version
 constants. Everything else is the upstream compiler, unchanged.
 
-Current version: **Neon 2.0.6.54** on top of **Pawn 3.10.11**.
+Current version: **Gato 2.1.6.56** on top of **Pawn 3.10.11**.
 
 ## Compatibility
 
-Neon is deliberately boring about compatibility:
+Gato is deliberately boring about compatibility:
 
 | Thing | Value |
 |---|---|
 | Pawn version reported | 3.10.11 (`__Pawn` = `0x030A`, `__PawnBuild` = 11) |
 | AMX file format | unchanged (`file_ver` 8, `amx_ver` 8, 32-bit cells in the release builds) |
 | Server | the output runs on open.mp / SA-MP servers as usual; the server cannot tell which compiler produced the `.amx` |
-| Existing code | code that compiled with the official 3.10.11 compiles with Neon; the new syntax is additive |
+| Existing code | code that compiled with the official 3.10.11 compiles with Gato; the new syntax is additive |
 | Includes | includes that gate features on `__Pawn`/`__PawnBuild` see exactly the official values |
 
-The Pawn version never moves for Neon additions. Includes that need
-to detect Neon use the Neon version constants (see
+The Pawn version never moves for Gato additions. Includes that need
+to detect Gato use the Gato version constants (see
 [Version constants](#version-constants-and-feature-detection)).
 
 ## Quick start
@@ -63,8 +64,8 @@ public OnPlayerConnect(playerid)
 
 main()
 {
-    printf("Neon %d.%d.%d.%d", __neon_major__, __neon_minor__,
-           __neon_patch__, __neon_build__);
+    printf("Gato %d.%d.%d.%d", __gato_major__, __gato_minor__,
+           __gato_patch__, __gato_build__);
 }
 ```
 
@@ -221,11 +222,11 @@ main()
 Existing manual hooking is seen and composed with, not fought:
 
 - A simple rename active at the hook (`#define SetPlayerPos my_SetPlayerPos`)
-  becomes the previous owner: the first Neon link calls
+  becomes the previous owner: the first Gato link calls
   `my_SetPlayerPos` directly, and a later redefinition changes
   the owner again. Chains of renames are followed to the end.
-- Manual ALS added after a Neon hook composes the same way, and
-  the next Neon hook chains on top of it.
+- Manual ALS added after a Gato hook composes the same way, and
+  the next Gato hook chains on top of it.
 - A `#define` on the target that is **not** a simple rename —
   for example a function-like macro — cannot be hooked and is
   error 112, with a message naming the target.
@@ -411,31 +412,139 @@ Details:
 - `#module` is compile-time only. Nothing about it reaches the
   AMX.
 
+### `inline` — native closures
+
+`inline Name(params) { ... }` inside a function declares a
+closure: a function that captures the enclosing locals **by
+reference**. Writing `inline Name` where a value is expected
+passes the closure itself; the receiver declares the parameter
+with a signature, `Func:callback<...>`, and calls it directly —
+no `@.` prefix, no `using`, no restore dance:
+
+```pawn
+native printf(const format[], {Float,_}:...);
+
+stock ForEach(const array[], size, Func:callback<i>)
+{
+    for (new i = 0; i < size; i++)
+        callback(array[i]);
+}
+
+main()
+{
+    new total = 0;
+    new values[3] = {10, 20, 30};
+
+    inline Add(x)
+    {
+        total += x;
+        return total;
+    }
+
+    ForEach(values, sizeof(values), inline Add);
+    printf("total=%d", total); // total=60
+}
+```
+
+Capture rules:
+
+- Scalars are captured by reference in both directions: the
+  closure sees the parent's writes, and the parent sees the
+  closure's. There is no `inline const` and no restore step;
+  a write to a captured variable always persists.
+- Arrays and strings of compile-time-known size are captured by
+  content: the closure works on the same cells, so element
+  writes are visible on both sides. Capturing an array parameter
+  or an array whose size is not known at compile time is error
+  121 — copy it to a local array first.
+- Parameters of the enclosing function can be captured too,
+  including `&reference` parameters (writes reach the caller).
+  `static` locals are captured by address; constants by value.
+- Closures nest, and a closure can call itself by name.
+- The name is local to the scope that declared it. What travels
+  is the value: store it in a `Func:` variable, a global, or an
+  array element, return it from a factory
+  (`stock Func:MakeAdder<i>(base)`), and call it from anywhere.
+
+Signatures are checked at compile time. In `Func:callback<...>`,
+each letter is one parameter: `i` integer (any integer-class
+tag), `f` `Float:`, `b` `bool:`, `r` reference, `s` const
+string/array, `a` array, `c` closure. A return letter may come
+before a colon: `Func:cb<f:i>` returns `Float:` and takes an
+integer; without the colon the return is integer. Passing a
+closure whose signature does not match is error 120, and calling
+a `Func:` value declared without a signature is error 123.
+
+Lifetime: each invocation of the enclosing function gets its own
+context, allocated from a compiler-generated arena (about
+128 KiB of data segment, emitted only into scripts that use
+`inline`). A closure that never escapes is released
+automatically when the enclosing function returns. A closure
+that escapes transfers that first reference to whoever stores
+it; storing an extra copy takes `inline_claim(cb)`, and
+`inline_release(cb)` gives a reference back. Calling a closure
+after its last reference was released halts the script instead
+of jumping into freed memory. Declaring a closure inside a loop
+reuses the invocation's context — it does not mint an
+independent context per iteration.
+
+```pawn
+native printf(const format[], {Float,_}:...);
+
+new Func:g_counter<>;
+
+stock MakeCounter(start)
+{
+    new count = start;
+    inline Next()
+    {
+        return ++count;
+    }
+    g_counter = inline Next; // escapes: context stays alive
+}
+
+main()
+{
+    MakeCounter(100);
+    printf("%d %d", g_counter(), g_counter()); // 101 102
+    inline_release(g_counter);
+}
+```
+
+`inline` is a reserved word, like `hookfn`: it cannot name a
+user variable, function, parameter or tag (a user macro named
+`inline` still wins, as with `#define stock`). Variadic or
+defaulted closure parameters, `inline` outside a function or a
+block, and `inline` inside a function with states or a naked
+body are error 119. There are no timer/dialog trampolins yet:
+natives that expect the *name* of a public function cannot take
+a closure value in this version.
+
 ### Version constants and feature detection
 
-Scripts can read the Neon version as builtin constants:
+Scripts can read the Gato version as builtin constants:
 
 ```pawn
 native printf(const format[], {Float,_}:...);
 
 main()
 {
-    printf("Neon %d.%d.%d.%d on Pawn %d.%d.%d",
-           __neon_major__, __neon_minor__,
-           __neon_patch__, __neon_build__,
+    printf("Gato %d.%d.%d.%d on Pawn %d.%d.%d",
+           __gato_major__, __gato_minor__,
+           __gato_patch__, __gato_build__,
            __Pawn >>> 8, __Pawn & 0xFF, __PawnBuild);
 }
 ```
 
-Because the constants only exist in Neon, `defined` on them is
+Because the constants only exist in Gato, `defined` on them is
 the supported feature test today, and it doubles as a guard that
-keeps Neon syntax away from the official compiler — a false
+keeps Gato syntax away from the official compiler — a false
 `#if` branch is skipped without being parsed:
 
 ```pawn
 native printf(const format[], {Float,_}:...);
 
-#if defined __neon_major__
+#if defined __gato_major__
 hookfn printf(const format[], {Float,_}:...)
 {
     return printf(format, __args__);
@@ -448,14 +557,14 @@ main()
 }
 ```
 
-Compiled with Neon, the hook is in. Compiled with the official
+Compiled with Gato, the hook is in. Compiled with the official
 3.10.11, the branch is skipped and the script still builds,
 without the hook.
 
 > **Reserved words are not symbols:** `defined __args__`,
 > `defined hookfn` and `defined hookcb` are error 020, exactly
 > like `defined stock`. Feature detection is
-> `defined __neon_major__` as above.
+> `defined __gato_major__` as above.
 
 ## Tutorials
 
@@ -593,7 +702,7 @@ main()
 }
 ```
 
-The Neon version says the same thing directly, and the compiler
+The Gato version says the same thing directly, and the compiler
 checks the signature against the native:
 
 ```pawn
@@ -612,7 +721,7 @@ main()
 
 Migration notes:
 
-- You do not have to migrate everything at once. Neon hooks
+- You do not have to migrate everything at once. Gato hooks
   compose with existing ALS renames, so an include can switch
   while its neighbours stay manual.
 - The textual order rule replaces the define-order rule: what
@@ -626,12 +735,12 @@ Migration notes:
 
 YHooks (from YSI) solves the same problem at runtime: hooks are
 renamed publics, and at script init the library rewrites the AMX
-in memory, generating a dispatcher in bytecode. Neon moves the
+in memory, generating a dispatcher in bytecode. Gato moves the
 whole mechanism to compile time. Honest differences:
 
-| | YHooks | Neon |
+| | YHooks | Gato |
 |---|---|---|
-| Compiler | official 3.10.11 works | needs the Neon pawncc (guard with `defined __neon_major__` for a fallback) |
+| Compiler | official 3.10.11 works | needs the Gato pawncc (guard with `defined __gato_major__` for a fallback) |
 | Mechanism | AMX rewritten at runtime during init | dispatcher and chain generated by the compiler; nothing is patched at runtime |
 | Re-including | the include must be re-included between hooks of the same callback | write hooks anywhere; no re-inclusion, no hook-count limit from name generation |
 | Callback order | declaration order | declaration order |
@@ -641,7 +750,7 @@ whole mechanism to compile time. Honest differences:
 | Maturity | years of production use, works everywhere | new; proven by the test suite, a real-server integration run, and a simulated-server run, but not by years of servers |
 
 If your gamemode must compile with the stock compiler, stay on
-YHooks. If you control the compiler, Neon removes the runtime
+YHooks. If you control the compiler, Gato removes the runtime
 machinery and the re-inclusion dance.
 
 ### `#module` in a long-named file
@@ -682,7 +791,7 @@ main()
 
 ## Error reference
 
-Neon diagnostics show the name you wrote, never the generated
+Gato diagnostics show the name you wrote, never the generated
 hook name, and always carry file and line.
 
 | Error | Meaning |
@@ -699,6 +808,11 @@ hook name, and always carry file and line.
 | 116 | Hook declaration has no body. |
 | 117 | `__args__` misuse: outside a variadic function, not the last argument, target not variadic, named parameters, or fixed arguments missing before it. |
 | 118 | Invalid `#module`: missing name, invalid identifier, name too long, or extra text after the name. |
+| 119 | Invalid `inline` declaration: outside a function or block, variadic/defaulted parameters, states or naked enclosing function, or `inline` used as a value without a declared closure name. |
+| 120 | Closure signature does not match the `Func:` signature it is passed or assigned to. |
+| 121 | Variable cannot be captured: array parameter, or array size not known at compile time. |
+| 122 | Invalid `Func:` signature syntax. |
+| 123 | Calling a `Func:` value that was declared without a signature. |
 
 ## Binaries
 
@@ -744,8 +858,8 @@ built by the Release binaries workflow; see
 ## Tests
 
 - **Unit suite** — the upstream `.pwn`/`.meta` test suite plus
-  the Neon tests (hooking, `__args__`, `#module`, version
-  constants, error cases). Build with `-DBUILD_TESTING=ON` and
+  the Gato tests (hooking, `__args__`, `inline` closures,
+  `#module`, version constants, error cases). Build with `-DBUILD_TESTING=ON` and
   run:
 
   ```sh
@@ -759,7 +873,7 @@ built by the Release binaries workflow; see
   the official `sNAMEMAX=63` configuration.
 
 - **Real-server integration** — `tests/integration/hooktest.pwn`
-  and a GunGame gamemode modified to use the Neon syntax run on
+  and a GunGame gamemode modified to use the Gato syntax run on
   the official open.mp server (no players connected) and their
   console markers are checked in order. See
   `.github/workflows/integration.yml`.
@@ -777,7 +891,7 @@ hooking.
 
 ## Versioning
 
-Neon carries its own version next to the untouched Pawn version:
+Gato carries its own version next to the untouched Pawn version:
 **major** for incompatible breaks, **minor** per addition as the
 user sees it, **patch** as a cumulative count of product
 corrections, and **build** as the cumulative GitHub Actions run
@@ -786,7 +900,7 @@ the history are in [VERSIONING.md](VERSIONING.md).
 
 ## Limitations and what is not tested
 
-Honest edges, as of Neon 2.0.6.54:
+Honest edges, as of Gato 2.1.6.56:
 
 - No real connected player has run the modified GunGame demo;
   player-facing hooks are proven by the simulated server and by
@@ -809,9 +923,17 @@ Honest edges, as of Neon 2.0.6.54:
   `#define` renames it; simple renames still chain correctly.
 - Fixed parameters do not get the narrow-never-widen rule that
   variadic tag lists get; their tag sets must match exactly.
-- `defined __args__` / `defined hookfn` / `defined hookcb` are
-  error 020, like `defined stock`; detect Neon with
-  `defined __neon_major__` (see above).
+- `defined __args__` / `defined hookfn` / `defined hookcb` /
+  `defined inline` are error 020, like `defined stock`; detect
+  Gato with `defined __gato_major__` (see above). The compiler
+  was called Neon up to 2.0.6.54; the `__neon_*__` constants no
+  longer exist.
+- Closures have no timer/dialog trampolins yet: a native that
+  expects the name of a public function cannot take a closure
+  value. A closure declared in a loop reuses the enclosing
+  invocation's context instead of minting one per iteration,
+  and scripts using `inline` carry a roughly 128 KiB closure
+  arena in their data segment.
 
 ## Upstream
 
@@ -821,14 +943,14 @@ the upstream project is
 [openmultiplayer/compiler](https://github.com/openmultiplayer/compiler).
 The original readme is in
 [readme_compuphase.txt](readme_compuphase.txt), and the license
-is in [license.txt](license.txt) — Neon additions are under the
+is in [license.txt](license.txt) — Gato additions are under the
 same terms. Altered source versions must be plainly marked as
-such: that is what the Neon name and version are for.
+such: that is what the Gato name and version are for.
 
 The upstream project exists to fix known bugs in the original
 Pawn 3.2.3664 compiler and to provide a better development
 experience for the SA:MP/open.mp community. Its documentation
-still applies to everything Neon did not touch:
+still applies to everything Gato did not touch:
 
 - [Known compiler bugs](https://github.com/pawn-lang/compiler/wiki/Known-compiler-bugs)
 - [What's new](https://github.com/pawn-lang/compiler/wiki/What's-new)

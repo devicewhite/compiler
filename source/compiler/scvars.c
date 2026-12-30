@@ -81,6 +81,7 @@ SC_VDEFINE short fnumber=0;                 /* the file number in the file table
 SC_VDEFINE short fcurrent=0;                /* current file being processed (debugging) */
 SC_VDEFINE short sc_intest=FALSE;           /* true if inside a test */
 SC_VDEFINE int pc_sideeffect=FALSE;         /* true if an expression causes a side-effect */
+SC_VDEFINE const char *pc_expr_funcsig=NULL; /* closure signature of the last expression result */
 SC_VDEFINE int pc_ovlassignment=FALSE;      /* true if an expression contains an overloaded assignment */
 SC_VDEFINE int stmtindent=0;                /* current indent of the statement */
 SC_VDEFINE int indent_nowarn=FALSE;         /* skip warning "217 loose indentation" */
@@ -114,7 +115,7 @@ SC_VDEFINE char *sc_tokens[] = {
   "...", "..",
   "__addressof", "__args__", "assert", "*begin", "break", "case", "char", "const", "continue",
   "default", "defined", "do", "else", "__emit", "*end", "enum", "exit", "for",
-  "forward", "goto", "hook", "hookcb", "hookfn", "if", "__nameof", "native", "new", "operator", "__pragma",
+  "forward", "goto", "hook", "hookcb", "hookfn", "inline", "if", "__nameof", "native", "new", "operator", "__pragma",
   "public", "return", "sizeof", "sleep", "state", "static", "__static_assert",
   "__static_check", "stock", "switch", "tagof", "*then", "while",
   "#assert", "#define", "#else", "#elseif", "#emit", "#endif", "#endinput",

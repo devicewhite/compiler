@@ -56,7 +56,8 @@ static int hier2(value *lval);
 static int hier1(value *lval1);
 static int primary(value *lval);
 static void clear_value(value *lval);
-static void callfunction(symbol *sym,value *lval_result,int matchparanthesis);
+static void callfunction(symbol *sym,value *lval_result,int matchparanthesis,
+                         int indirect);
 static int dbltest(void (*oper)(),value *lval1,value *lval2);
 static int commutative(void (*oper)());
 static int constant(value *lval);
@@ -769,6 +770,7 @@ SC_FUNC int expression(cell *val,int *tag,symbol **symptr,int chkfuncresult)
 
   if (lval.ident==iCONSTEXPR && val!=NULL)    /* constant expression */
     *val=lval.constval;
+  pc_expr_funcsig=lval.funcsig;
   if (tag!=NULL)
     *tag=lval.tag;
   if (symptr!=NULL)
@@ -1013,6 +1015,8 @@ static int hier14(value *lval1)
       } /* if */
     } /* if */
   } /* if */
+  if (!oper && lval3.funcsig!=NULL && lval2.funcsig!=NULL)
+    inline_check_signature(lval3.sym->name,lval3.funcsig,lval2.funcsig);
   /* Array elements are sometimes considered as sub-arrays --when the
    * array index is an enumeration field and the enumeration size is greater
    * than 1. If the expression on the right side of the assignment is a cell,
@@ -1818,6 +1822,13 @@ static int hier1(value *lval1)
   lvalue=primary(lval1);
   symtok=tokeninfo(&val,&st);   /* get token read by primary() */
   cursym=lval1->sym;
+  if (cursym!=NULL && inline_is_closure_decl(cursym->name)
+      && !matchtoken('(')) {
+    /* the closure name used as a value, not called: it escapes */
+    inline_mark_escape_decl(cursym->name);
+  } else if (cursym!=NULL && inline_is_closure_decl(cursym->name)) {
+    lexpush();                  /* the '(' is analysed again below */
+  } /* if */
 restart:
   sym=cursym;
   if (matchtoken('[') || matchtoken('{') || matchtoken('(')) {
@@ -2000,9 +2011,42 @@ restart:
       } /* if */
       /* a cell in an array is an lvalue, a character in an array is not
        * always a *valid* lvalue */
+      if (close==']' && inline_is_func_tag(lval1->tag)
+          && matchtoken('(')) {
+        /* calling a closure stored in an array: "cbs[0](args)" */
+        lexpush();
+        lvalue=TRUE;
+        goto restart;
+      } /* if */
       return TRUE;
     } else {            /* tok=='(' -> function(...) */
       assert(tok=='(');
+      if (lval1->funcsig!=NULL
+          && strncmp(lval1->funcsig,"builtin:",8)==0) {
+        callfunction(sym,lval1,TRUE,
+                     (strcmp(lval1->funcsig,"builtin:claim")==0) ? 2 : 3);
+        return FALSE;
+      } /* if */
+      if (sym!=NULL && sym->ident!=iFUNCTN && sym->ident!=iREFFUNC
+          && inline_is_func_tag(lval1->tag)) {
+        /* calling a closure value: "callback(args)" where callback
+         * is a Func: variable, parameter, array element or the name
+         * of an inline declaration */
+        symbol *dummy;
+        if (lval1->funcsig==NULL) {
+          if (sc_status==statWRITE)
+            sc_error(123,sym->name,
+                     "declare it with a signature, as in Func:name<i>");
+          dummy=inline_dummy_function("*",sym->name);
+        } else {
+          dummy=inline_dummy_function(lval1->funcsig,sym->name);
+        } /* if */
+        if (lvalue || lval1->ident==iARRAYCELL)
+          rvalue(lval1);        /* closure value in PRI */
+        pushreg(sPRI);          /* saved below the arguments */
+        callfunction(dummy,lval1,TRUE,1);
+        return FALSE;
+      } /* if */
       if (sym==NULL
           || (sym->ident!=iFUNCTN && sym->ident!=iREFFUNC))
       {
@@ -2023,14 +2067,14 @@ restart:
         funcdisplayname(symname,sym->name);
         sc_error(4,symname,ptr);         /* function not defined */
       } /* if */
-      callfunction(sym,lval1,TRUE);
+      callfunction(sym,lval1,TRUE,0);
       return FALSE;             /* result of function call is no lvalue */
     } /* if */
   } /* if */
   if (sym!=NULL && lval1->ident==iFUNCTN) {
     assert(sym->ident==iFUNCTN);
     if (sc_allowproccall) {
-      callfunction(sym,lval1,FALSE);
+      callfunction(sym,lval1,FALSE,0);
     } else {
       lval1->sym=NULL;
       lval1->ident=iEXPRESSION;
@@ -2094,6 +2138,38 @@ static int primary(value *lval)
 
   clear_value(lval);    /* clear lval */
   tok=lex(&val,&st);
+  if(tok==tINLINE) {
+    /* "inline Name" is the closure value declared in this function;
+     * taking it as a value lets it escape the enclosing scope */
+    const char *sig;
+    if(!needtoken(tSYMBOL)) {
+      sc_error(119,"needs a closure name when used as a value");
+      ldconst(0,sPRI);
+      lval->ident=iEXPRESSION;
+      return FALSE;
+    } /* if */
+    tokeninfo(&val,&st);
+    strcpy(lastsymbol,st);
+    sym=inline_closure_symbol(st,&sig);
+    if(sym==NULL) {
+      char detail[sNAMEMAX+64];
+      snprintf(detail,sizeof(detail),
+               "closure \"%s\" is not declared in this function",st);
+      sc_error(119,detail);
+      ldconst(0,sPRI);
+      lval->ident=iEXPRESSION;
+      return FALSE;
+    } /* if */
+    inline_mark_escape();
+    markusage(sym,uREAD);
+    lval->sym=sym;
+    lval->ident=iVARIABLE;
+    lval->tag=sym->tag;
+    lval->funcsig=sig;
+    rvalue(lval);               /* closure value in PRI */
+    lval->ident=iEXPRESSION;
+    return FALSE;
+  } /* if */
   if(tok==t__ARGS__) {
     sc_error(117,"can only be used as the last argument of a call to a variadic function");
     ldconst(0,sPRI);
@@ -2107,8 +2183,11 @@ static int primary(value *lval)
     strcpy(lastsymbol,st);
   } /* if */
   if (tok==tSYMBOL && !findconst(st,NULL)) {
-    /* first look for a local variable */
-    if ((sym=findloc(st))!=NULL) {
+    /* first look for a local variable; inside a closure body, a
+     * local of the enclosing function is captured instead */
+    if ((sym=findloc(st))==NULL)
+      sym=inline_capture_lookup(st);
+    if (sym!=NULL) {
       if (sym->ident==iLABEL) {
         sc_error(29);          /* expression error, assumed 0 */
         ldconst(0,sPRI);    /* load 0 */
@@ -2119,6 +2198,7 @@ static int primary(value *lval)
       lval->sym=sym;
       lval->ident=sym->ident;
       lval->tag=sym->tag;
+      lval->funcsig=inline_funcvar_signature(sym);
       if (sym->ident==iARRAY || sym->ident==iREFARRAY) {
         address(sym,sPRI);  /* get starting address in primary register */
         return FALSE;       /* return 0 for array (not lvalue) */
@@ -2149,6 +2229,7 @@ static int primary(value *lval)
         lval->sym=sym;
         lval->ident=sym->ident;
         lval->tag=sym->tag;
+        lval->funcsig=inline_funcvar_signature(sym);
         if (sym->ident==iARRAY || sym->ident==iREFARRAY) {
           address(sym,sPRI);    /* get starting address in primary register */
           return FALSE;         /* return 0 for array (not lvalue) */
@@ -2156,6 +2237,15 @@ static int primary(value *lval)
           return TRUE;          /* return 1 if lvalue (not function or array) */
         } /* if */
       } /* if */
+    } else if (inline_builtin_kind(st)!=0) {
+      /* inline_claim / inline_release, unless the user defined a
+       * function with that name (handled above as a global) */
+      lval->sym=inline_dummy_function("*",st);
+      lval->ident=iFUNCTN;
+      lval->tag=0;
+      lval->funcsig=(inline_builtin_kind(st)==2) ? "builtin:claim"
+                                                 : "builtin:release";
+      return FALSE;
     } else {
       if (!sc_allowproccall)
         return error_suggest(17,st,NULL,estSYMBOL,esfVARCONST); /* undefined symbol */
@@ -2172,6 +2262,7 @@ static int primary(value *lval)
     lval->sym=sym;
     lval->ident=sym->ident;
     lval->tag=sym->tag;
+    lval->funcsig=inline_funcvar_signature(sym);
     return FALSE;       /* return 0 for function (not an lvalue) */
   } /* if */
   lexpush();            /* push the token, it is analyzed by constant() */
@@ -2189,6 +2280,7 @@ static void clear_value(value *lval)
   lval->tag=0;
   lval->ident=0;
   lval->boolresult=FALSE;
+  lval->funcsig=NULL;
   /* do not clear lval->arrayidx, it is preset in hier14() */
   /* do not clear lval->cmptag */
 }
@@ -2275,7 +2367,8 @@ static int varargs_index(arginfo *arg)
  *  Generates code to call a function. This routine handles default arguments
  *  and positional as well as named parameters.
  */
-static void callfunction(symbol *sym,value *lval_result,int matchparanthesis)
+static void callfunction(symbol *sym,value *lval_result,int matchparanthesis,
+                         int indirect)
 {
 static long nest_stkusage=0L;
 static int nesting=0;
@@ -2542,6 +2635,21 @@ static int nesting=0;
           assert(arg[argidx].numtags>0);
           check_userop(NULL,lval.tag,arg[argidx].tags[0],2,NULL,&lval.tag);
           check_tagmismatch_multiple(arg[argidx].tags,arg[argidx].numtags,lval.tag,-1);
+          if ((indirect==2 || indirect==3) && lval.funcsig==NULL
+              && !inline_is_func_tag(lval.tag))
+            sc_error(123,sym->name,
+                     "inline_claim and inline_release take a closure value");
+          if (inline_is_func_tag(arg[argidx].tags[0])) {
+            const char *expected=inline_param_signature(sym->name,
+                                                        arg[argidx].name);
+            if (expected!=NULL && lval.funcsig!=NULL)
+              inline_check_signature(arg[argidx].name,expected,
+                                     lval.funcsig);
+            else if (expected!=NULL && inline_is_func_tag(lval.tag)
+                     && lval.ident!=iCONSTEXPR)
+              sc_error(120,arg[argidx].name,
+                       "argument has no known closure signature");
+          } /* if */
           if (lval.tag!=0)
             append_constval(&taglst,arg[argidx].name,lval.tag,0);
           argidx++;               /* argument done */
@@ -2836,6 +2944,16 @@ static int nesting=0;
     pushforwardargbytes(nargs,callerfixed<0 ? 0 : callerfixed);
     nest_stkusage++;
     ffcalldynargs(sym,NULL,nargs);
+  } else if (indirect==1) {
+    pushval((cell)nargs*sizeof(cell));
+    nest_stkusage++;
+    inline_emit_indirect_call(nargs);
+    lval_result->funcsig=NULL;
+  } else if (indirect==2 || indirect==3) {
+    pushval((cell)nargs*sizeof(cell));
+    nest_stkusage++;
+    inline_emit_builtin(indirect);
+    lval_result->funcsig=NULL;
   } else {
     pushval((cell)nargs*sizeof(cell));
     nest_stkusage++;
