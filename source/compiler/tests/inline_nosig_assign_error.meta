@@ -1,0 +1,7 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+inline_nosig_assign_error.pwn(9) : error 125: "g_cb" has no closure signature; declare it with one, as in Func:name<i>
+inline_nosig_assign_error.pwn(9) : warning 204: symbol is assigned a value that is never used: "g_cb"
+  """
+}

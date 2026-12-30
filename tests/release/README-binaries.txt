@@ -1,4 +1,4 @@
-Pawn compiler 3.10.11 - hookfn / hookcb / __args__ / inline closures (Gato 2.1.6.56)
+Pawn compiler 3.10.11 - hookfn / hookcb / __args__ / inline closures (Gato 2.1.7.58)
 ==================================================
 
 Each folder is a self-contained pawncc for one platform:

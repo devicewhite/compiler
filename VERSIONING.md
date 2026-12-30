@@ -7,7 +7,7 @@ includes gate features on `__Pawn`/`__PawnBuild`, and feature
 detection for our syntax belongs to the syntax itself, not to a
 borrowed version number.
 
-Current Gato version: **2.1.6.56**
+Current Gato version: **2.1.7.58**
 
 ## How the numbers move
 
@@ -38,6 +38,8 @@ Current Gato version: **2.1.6.56**
 
 - **2.1.6.56** — native closures: `inline Name(params) { ... }` inside a function captures the enclosing locals by reference (scalars, and arrays/strings of compile-time-known size by content), `inline Name` passes the closure where a `Func:callback<...>` is expected, and the receiver calls it directly with the signature checked at compile time (errors 119-123). Contexts are allocated from a compiler-generated arena, one per invocation of the enclosing function, reference-counted with `inline_claim`/`inline_release`; a closure that does not escape is released automatically when the enclosing function returns. `inline` is a reserved word. In the same version the compiler was renamed from Neon to Gato: the version constants are now `__gato_major__`/`__gato_minor__`/`__gato_patch__`/`__gato_build__` (the `__neon_*__` names no longer exist, so feature detection must move to `defined __gato_major__`). Minor +1 for the closure addition; the rename rides along in the same version by the owner's decision. Build 56 is the cumulative Actions run count at the snapshot: 49 runs of the pre-fork repository plus 7 runs of the recreated public fork; the runs its own push creates do not rewrite it.
 
+- **2.1.7.58** — correction: two closure misuses that compiled silently now fail at compile time. Declaring `inline` inside a loop reused the enclosing invocation's context on every iteration, so closures stored per iteration shared one context and overwrote each other; it is now error 124 (declare outside the loop or use a factory function). Storing a closure in a `Func:` variable declared without a signature lost the signature, so the value could never be called or checked again; it is now error 125 at the assignment. Patch +1 for the correction; the README was slimmed down in the same version, keeping only what a user needs to use the additions, with the removed edge cases covered by these errors instead of documentation. Build 58 is the cumulative Actions run count at the snapshot: 49 runs of the pre-fork repository plus 9 runs of the recreated public fork; the runs its own push creates do not rewrite it.
+
 ## Commit to version attribution
 
 | Commit | Version |
@@ -58,6 +60,7 @@ Current Gato version: **2.1.6.56**
 | CI-only fixes after 1.4.6.35 | 1.4.6.35 (unchanged) |
 | Reserved hook keywords (incompatible break) | 2.0.6.54 |
 | Native inline closures + rename to Gato | 2.1.6.56 |
+| Closure misuse errors 124/125 + slim README | 2.1.7.58 |
 
 Build is the cumulative GitHub Actions run count of this fork at
 each point of the real timeline, taken from the numbered workflow

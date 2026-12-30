@@ -179,7 +179,9 @@ static char *hookerrmsg[] = {
 /*120*/  "closure signature mismatch for \"%s\" (%s)\n",
 /*121*/  "\"%s\" cannot be captured by an inline closure (%s)\n",
 /*122*/  "\"Func:%s\" %s\n",
-/*123*/  "\"%s\" is not a closure value (%s)\n"
+/*123*/  "\"%s\" is not a closure value (%s)\n",
+/*124*/  "\"inline\" %s\n",
+/*125*/  "\"%s\" %s\n"
 };
 
 static char *warnmsg[] = {

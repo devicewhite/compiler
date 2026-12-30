@@ -1,0 +1,6 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+inline_loop_error.pwn(6) : error 124: "inline" declaration is not supported inside a loop; declare it outside the loop or use a factory function
+  """
+}

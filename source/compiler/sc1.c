@@ -3104,6 +3104,19 @@ SC_FUNC int inline_statement(int allow_decl)
     lexclr(TRUE);
     return tINLINE;
   } /* if */
+  if(wqptr>wq) {
+    /* A closure declared in a loop would reuse the enclosing
+     * invocation's context on every iteration, so closures stored
+     * per iteration would all share one context and overwrite each
+     * other. That is a silent wrong answer, so it is an error:
+     * declare the closure outside the loop, or make one per call
+     * through a factory function. The body parse resets wqptr, so
+     * loops inside the closure body are unaffected. */
+    sc_error(124,"declaration is not supported inside a loop; "
+                 "declare it outside the loop or use a factory function");
+    lexclr(TRUE);
+    return tINLINE;
+  } /* if */
   tok=lex(&val,&str);
   if(tok==tLABEL) {
     char tagname[sNAMEMAX+1];

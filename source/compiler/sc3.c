@@ -1017,6 +1017,14 @@ static int hier14(value *lval1)
   } /* if */
   if (!oper && lval3.funcsig!=NULL && lval2.funcsig!=NULL)
     inline_check_signature(lval3.sym->name,lval3.funcsig,lval2.funcsig);
+  else if (!oper && lval3.funcsig==NULL && lval2.funcsig!=NULL
+           && lval3.sym!=NULL && inline_is_func_tag(lval3.tag))
+    /* storing a closure in a Func: variable declared without a
+     * signature loses the signature: the value could never be
+     * called or checked again. Fail here, where the fix is. */
+    sc_error(125,lval3.sym->name,
+             "has no closure signature; declare it with one, "
+             "as in Func:name<i>");
   /* Array elements are sometimes considered as sub-arrays --when the
    * array index is an enumeration field and the enumeration size is greater
    * than 1. If the expression on the right side of the assignment is a cell,
