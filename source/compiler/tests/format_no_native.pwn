@@ -1,4 +1,3 @@
-native printf(const format[], {Float,_}:...);
 
 main()
 {

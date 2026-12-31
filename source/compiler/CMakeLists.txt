@@ -212,6 +212,10 @@ if(BUILD_TESTING)
     )
   endif()
   add_executable(pawnruns ${PAWNRUNS_SRCS})
+  # Rational numbers in printf/format output, like the AMX library
+  # build in source/amx/CMakeLists.txt; without this "%f" fails at
+  # runtime in the test runner only.
+  target_compile_definitions(pawnruns PRIVATE FLOATPOINT FIXEDPOINT)
   if(UNIX)
     target_link_libraries(pawnruns dl)
   endif()

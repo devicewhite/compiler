@@ -1,6 +1,6 @@
 {
   'test_type': 'output_check',
   'errors': """
-format_no_native.pwn(5) : error 126: ".format" needs the "format" native declared, as in "native format(output[], len, const format[], {Float,_}:...);"
+format_no_native.pwn(4) : error 126: ".format" needs the "format" native declared, as in "native format(output[], len, const format[], {Float,_}:...);"
   """
 }
