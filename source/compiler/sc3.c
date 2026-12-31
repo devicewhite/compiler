@@ -2095,6 +2095,214 @@ restart:
   return lvalue;
 }
 
+/*  format_call
+ *
+ *  Gato ".format":  "{}".format(valor)  on a string literal.
+ *
+ *  The literal is a template: each "{}" pair is one placeholder,
+ *  filled in order from the arguments. "\{" is a literal '{' (the
+ *  lexer kept it as FORMAT_ESCAPED_BRACE), a lone '}' is literal,
+ *  and '%' is literal too (emitted as "%%" so the native does not
+ *  read it as a specifier). The specifier for each placeholder is
+ *  chosen from the argument as the compiler sees it: an array or
+ *  string argument becomes "%s", a rational-tagged (Float:)
+ *  argument "%f", anything else "%d".
+ *
+ *  The call is lowered to the ordinary "format" native the script
+ *  already declares (the open.mp stdlib declares it), writing into
+ *  a compiler-generated buffer of FORMAT_BUFFER_SIZE cells that
+ *  belongs to this one expression; the result is that buffer as a
+ *  string. Two different ".format" expressions never share a
+ *  buffer, but re-evaluating the same expression (a loop, a
+ *  recursive call) overwrites its previous result, so copy the
+ *  string if it must outlive the next evaluation.
+ *
+ *  A placeholder/argument count mismatch, a packed template, or a
+ *  missing/wrong "format" declaration is error 126 at compile
+ *  time, never a silent truncation or a shifted argument.
+ *
+ *  On entry the '(' after ".format" is already consumed.
+ */
+static int format_call(value *lval,cell templ_start,int packed)
+{
+  int templ_len=litidx-(int)templ_start; /* includes the terminator */
+  cell *templ;
+  char specs[sMAXARGS];
+  int nargs=0,placeholders=0,heapalloc=0,i;
+  cell destaddr,templaddr;
+  symbol *sym;
+  value argval;
+
+  templ=(cell*)malloc((templ_len>0 ? templ_len : 1)*sizeof(cell));
+  if (templ==NULL)
+    sc_error(103);              /* insufficient memory */
+  else
+    memcpy(templ,&litq[templ_start],templ_len*sizeof(cell));
+
+  for (i=0; i+1<templ_len; i++)
+    if (templ[i]=='{' && templ[i+1]=='}') {
+      placeholders++;
+      i++;                      /* the pair counts once */
+    } /* if */
+
+  if (packed)
+    sc_error(126,"needs an unpacked string template, not a packed one");
+  if (curfunc==NULL)
+    sc_error(126,"can only be used inside a function");
+
+  /* Arguments first, marked from position 3: positions 0-2 are the
+   * synthesized destination, size and template, emitted after the
+   * arguments are known (the template specifiers depend on their
+   * tags) and put back in order by the staging reorder, exactly
+   * like callfunction() does for a normal call. */
+  stgmark(sSTARTREORDER);
+  if (!matchtoken(')')) {
+    for (;;) {
+      int lvalue;
+      if (nargs>=sMAXARGS-3) {
+        sc_error(126,"has too many arguments");
+        break;
+      } /* if */
+      stgmark((char)(sEXPRSTART+3+nargs));
+      clear_value(&argval);
+      lvalue=hier14(&argval);
+      if (argval.sym!=NULL && (argval.sym->usage & uNATIVE)==0)
+        markusage(argval.sym,uREAD);
+      /* Variadic arguments are passed by reference, as in
+       * callfunction(): an lvalue contributes its address, a plain
+       * value is stored on the heap and contributes that address,
+       * and an array already has its address in PRI. */
+      if (argval.ident==iVARIABLE || argval.ident==iREFERENCE) {
+        if (lvalue && argval.sym!=NULL) {
+          address(argval.sym,sPRI);
+        } else {
+          if (lvalue)
+            rvalue(&argval);
+          setheap_pri();
+          heapalloc++;
+        } /* if */
+      } else if (argval.ident==iCONSTEXPR || argval.ident==iEXPRESSION
+                 || (argval.ident==iARRAYCELL && !lvalue)
+                 || argval.ident==iARRAYCHAR) {
+        if (argval.ident==iARRAYCHAR)
+          rvalue(&argval);
+        setheap_pri();
+        heapalloc++;
+      } /* if */
+      if (argval.ident==iARRAY || argval.ident==iREFARRAY)
+        specs[nargs]='s';
+      else if (argval.tag!=0 && argval.tag==sc_rationaltag)
+        specs[nargs]='f';
+      else
+        specs[nargs]='d';
+      pushreg(sPRI);
+      markexpr(sPARM,NULL,0);
+      nargs++;
+      if (matchtoken(')'))
+        break;
+      if (!needtoken(','))
+        break;
+    } /* for */
+  } /* if */
+
+  if (placeholders!=nargs) {
+    char detail[96];
+    snprintf(detail,sizeof(detail),
+             "template has %d \"{}\" placeholder(s) but %d argument(s) were given",
+             placeholders,nargs);
+    sc_error(126,detail);
+  } /* if */
+
+  sym=findglb("format",sSTATEVAR);
+  if (sym==NULL || sym->ident!=iFUNCTN)
+    sym=hook_resolve("format",sym);
+  if (sym==NULL || (sym->usage & uPROTOTYPED)==0) {
+    sc_error(126,"needs the \"format\" native declared, as in "
+                 "\"native format(output[], len, const format[], {Float,_}:...);\"");
+    sym=fetchfunc("format",0);
+    if (sym==NULL)
+      sc_error(103);            /* insufficient memory */
+  } else {
+    /* The synthesized call passes (dest, size, template, ...), so
+     * the declaration must have exactly those three fixed
+     * parameters in front of a variadic tail. */
+    arginfo *arg=sym->dim.arglist;
+    int fixed=0;
+    if (arg!=NULL) {
+      while (arg[fixed].ident!=0 && arg[fixed].ident!=iVARARGS)
+        fixed++;
+      if (fixed!=3 || arg[fixed].ident!=iVARARGS)
+        sc_error(126,"needs \"format\" declared as "
+                     "\"native format(output[], len, const format[], {Float,_}:...);\"");
+    } /* if */
+  } /* if */
+
+  /* Destination buffer, reserved in the literal queue like a
+   * string literal, zero-filled, one per ".format" expression. */
+  destaddr=(litidx+glb_declared)*sizeof(cell);
+  for (i=0; i<FORMAT_BUFFER_SIZE; i++)
+    litadd(0);
+  stgmark((char)(sEXPRSTART+0));
+  ldconst(destaddr,sPRI);
+  pushreg(sPRI);
+  markexpr(sPARM,NULL,0);
+
+  stgmark((char)(sEXPRSTART+1));
+  ldconst(FORMAT_BUFFER_SIZE,sPRI);
+  pushreg(sPRI);
+  markexpr(sPARM,NULL,0);
+
+  /* The transformed template: "{}" becomes the argument's
+   * specifier, "\{" and a lone '}' become literal braces, and a
+   * literal '%' is doubled so the native prints it. */
+  templaddr=(litidx+glb_declared)*sizeof(cell);
+  {
+    int argidx=0;
+    for (i=0; i+1<templ_len; i++) {
+      if (templ[i]==FORMAT_ESCAPED_BRACE) {
+        litadd('{');
+      } else if (templ[i]=='{' && templ[i+1]=='}') {
+        litadd('%');
+        litadd(argidx<nargs ? specs[argidx] : 'd');
+        argidx++;
+        i++;                    /* skip the '}' of the pair */
+      } else if (templ[i]=='%') {
+        litadd('%');
+        litadd('%');
+      } else {
+        litadd(templ[i]);
+      } /* if */
+    } /* for */
+    litadd(0);
+  }
+  free(templ);
+  stgmark((char)(sEXPRSTART+2));
+  ldconst(templaddr,sPRI);
+  pushreg(sPRI);
+  markexpr(sPARM,NULL,0);
+
+  stgmark(sENDREORDER);
+  pushval((cell)(nargs+3)*sizeof(cell));
+  ffcall(sym,NULL,nargs+3);
+  if (sc_status!=statSKIP)
+    markusage(sym,uREAD);
+  modheap(-heapalloc*sizeof(cell));
+  pc_sideeffect=TRUE;
+
+  if (curfunc!=NULL) {
+    long totalsize=declared+decl_heap+nargs+8;
+    if (curfunc->x.stacksize<totalsize)
+      curfunc->x.stacksize=totalsize;
+  } /* if */
+
+  /* The result is the buffer, as a literal-sized string. */
+  ldconst(destaddr,sPRI);
+  clear_value(lval);
+  lval->ident=iARRAY;
+  lval->constval=-FORMAT_BUFFER_SIZE;
+  return FALSE;                 /* not an lvalue */
+}
+
 /*  primary
  *
  *  Returns 1 if the operand is an lvalue (everything except arrays, functions
@@ -2183,6 +2391,36 @@ static int primary(value *lval)
     ldconst(0,sPRI);
     lval->ident=iEXPRESSION;
     return FALSE;
+  } /* if */
+  if (tok==tSTRING) {
+    /* A string literal may carry ".format(...)": "{}".format(valor).
+     * Anything else after the literal goes back to the ordinary
+     * constant path below. */
+    cell strstart=val;
+    int packed=pc_ispackedstr;
+    int tok2=lex(&val,&st);
+    if (tok2!='.') {
+      lexpush();
+      ldconst((strstart+glb_declared)*sizeof(cell),sPRI);
+      lval->ident=iARRAY;       /* pretend this is a global array */
+      lval->constval=strstart-litidx;
+      return FALSE;
+    } /* if */
+    tok2=lex(&val,&st);
+    if (tok2!=tSYMBOL || strcmp(st,"format")!=0) {
+      sc_error(126,"is the only member a string literal has; "
+                   "write \"{}\".format(valor)");
+      ldconst(0,sPRI);
+      lval->ident=iEXPRESSION;
+      return FALSE;
+    } /* if */
+    if (!matchtoken('(')) {
+      sc_error(126,"needs \"(arguments)\" after \".format\"");
+      ldconst(0,sPRI);
+      lval->ident=iEXPRESSION;
+      return FALSE;
+    } /* if */
+    return format_call(lval,strstart,packed);
   } /* if */
   if (tok==tSYMBOL) {
     /* lastsymbol is char[sNAMEMAX+1], lex() should have truncated any symbol

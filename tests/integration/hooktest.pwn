@@ -11,6 +11,7 @@
 // beyond the server binary itself.
 
 native printf(const format[], {Float,_}:...);
+native format(output[], len, const format[], {Float,_}:...);
 native SetGameModeText(const string[]);
 native SetTimer(const funcname[], interval, repeating);
 native SendRconCommand(const command[]);
@@ -159,6 +160,7 @@ public OnGameModeInit()
     printf("HOOKTEST cut result=%d", OnHookCutTest());
     printf("HOOKTEST args relay=%d", HookArgsRelay(10, 20, 30));
     printf("HOOKTEST args printf=%d %s", 42, "oi");
+    printf("%s", "HOOKTEST format nivel={} conjunto=\{total}".format(8));
     SetTimer("OnHookTimer", 2000, 0);
     return 1;
 }

@@ -511,6 +511,14 @@ enum {
 #define sEXPRSTART    0x80      /* top bit set, rest is free */
 #define sMAXARGS      127       /* relates to the bit pattern of sEXPRSTART */
 
+/* Gato ".format": the lexer stores an escaped "\{" in the literal
+ * queue as this sentinel cell, so the template transform can tell it
+ * apart from a "{}" placeholder. The lexer rewrites it back to '{'
+ * unless the string is immediately followed by ".format", and the
+ * transform emits a plain '{' for it. It never reaches the AMX. */
+#define FORMAT_ESCAPED_BRACE 0x11007B   /* '{' above the Unicode range */
+#define FORMAT_BUFFER_SIZE   512        /* cells in a ".format" result */
+
 #define sDOCSEP       0x01      /* to separate documentation comments between functions */
 
 /* codes for ffabort() */

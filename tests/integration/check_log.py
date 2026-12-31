@@ -18,6 +18,7 @@ EXPECTED = [
     "HOOKTEST cut result=7",
     "HOOKTEST args relay=60",
     "HOOKTEST args printf=42 oi",
+    "HOOKTEST format nivel=8 conjunto={total}",
     "HOOKTEST timer value=111",
     "HOOKTEST done",
 ]

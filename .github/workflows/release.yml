@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - "neon"
+      - "gato"
     paths:
       - ".github/workflows/release.yml"
       - "tests/release/**"

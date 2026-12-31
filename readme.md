@@ -1,18 +1,19 @@
 # Gato Pawn Compiler
 
-[![Tests](https://github.com/devicewhite/compiler/actions/workflows/tests.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/tests.yml)
-[![Integration (open.mp server)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml)
-[![Release binaries](https://github.com/devicewhite/compiler/actions/workflows/release.yml/badge.svg?branch=neon)](https://github.com/devicewhite/compiler/actions/workflows/release.yml)
+[![Tests](https://github.com/devicewhite/compiler/actions/workflows/tests.yml/badge.svg?branch=gato)](https://github.com/devicewhite/compiler/actions/workflows/tests.yml)
+[![Integration (open.mp server)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml/badge.svg?branch=gato)](https://github.com/devicewhite/compiler/actions/workflows/integration.yml)
+[![Release binaries](https://github.com/devicewhite/compiler/actions/workflows/release.yml/badge.svg?branch=gato)](https://github.com/devicewhite/compiler/actions/workflows/release.yml)
 
 Gato is a fork of the
 [open.mp Pawn compiler](https://github.com/openmultiplayer/compiler)
-that adds native hooking and closures to the language. Everything
+that adds native hooking, closures and string templates to the
+language. Everything
 else is the upstream compiler, unchanged: existing code compiles
 as before, the Pawn version still reports **3.10.11**, and the
 `.amx` runs on open.mp / SA-MP servers as usual — the server
 cannot tell which compiler produced it.
 
-Current version: **Gato 2.1.7.58** on top of **Pawn 3.10.11**.
+Current version: **Gato 2.2.7.61** on top of **Pawn 3.10.11**.
 
 ## Get it
 
@@ -308,6 +309,41 @@ main()
 }
 ```
 
+### `"{}".format(...)` — string templates
+
+A string literal can format itself. Each `{}` pair is one
+placeholder, filled in order from the arguments; the specifier
+comes from the argument as the compiler sees it — an array or
+string becomes `%s`, a `Float:` becomes `%f`, anything else
+becomes `%d`:
+
+```pawn
+native printf(const format[], {Float,_}:...);
+native format(output[], len, const format[], {Float,_}:...);
+native print(const string[]);
+
+main()
+{
+    new nivel = 8;
+    print("nivel={}".format(nivel));        // nivel=8
+    printf("%s", "{} + {} = {}".format(2, 3, 2 + 3));
+}
+```
+
+What you need to know:
+
+- `\{` is a literal `{` — only the pair counts as a placeholder,
+  so a lone `}` needs no escape and prints as itself. A literal
+  `%` also prints as itself; you never write specifiers here.
+- The placeholder count must match the argument count, and the
+  `format` native must be declared (the open.mp stdlib already
+  declares it). Either mistake is error 126 at compile time, not
+  a shifted argument at runtime.
+- The result is a compiler-generated 512-cell buffer belonging
+  to that one expression: pass it straight to a function, or
+  copy it if it must outlive the next evaluation of the same
+  expression (a loop iteration, a recursive call).
+
 ### `#module` — alias generated hook names
 
 Generated hook functions are named after the file they live in.
@@ -408,6 +444,7 @@ hook name, and always carry file and line.
 | 123 | Calling a `Func:` value declared without a signature, or `inline_claim`/`inline_release` on a non-closure. |
 | 124 | `inline` declared inside a loop. |
 | 125 | Closure stored in a `Func:` variable declared without a signature. |
+| 126 | `.format` misuse: placeholder/argument count mismatch, packed template, or missing/wrong `format` native declaration. |
 
 ## Building from source
 

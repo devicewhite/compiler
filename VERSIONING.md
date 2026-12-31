@@ -7,7 +7,7 @@ includes gate features on `__Pawn`/`__PawnBuild`, and feature
 detection for our syntax belongs to the syntax itself, not to a
 borrowed version number.
 
-Current Gato version: **2.1.7.58**
+Current Gato version: **2.2.7.61**
 
 ## How the numbers move
 
@@ -40,6 +40,8 @@ Current Gato version: **2.1.7.58**
 
 - **2.1.7.58** — correction: two closure misuses that compiled silently now fail at compile time. Declaring `inline` inside a loop reused the enclosing invocation's context on every iteration, so closures stored per iteration shared one context and overwrote each other; it is now error 124 (declare outside the loop or use a factory function). Storing a closure in a `Func:` variable declared without a signature lost the signature, so the value could never be called or checked again; it is now error 125 at the assignment. Patch +1 for the correction; the README was slimmed down in the same version, keeping only what a user needs to use the additions, with the removed edge cases covered by these errors instead of documentation. Build 58 is the cumulative Actions run count at the snapshot: 49 runs of the pre-fork repository plus 9 runs of the recreated public fork; the runs its own push creates do not rewrite it.
 
+- **2.2.7.61** — string templates: `"{}".format(valor)` on a string literal, where each `{}` pair is one placeholder filled in order from the arguments (array/string as `%s`, `Float:` as `%f`, anything else as `%d`), `\{` is a literal `{`, a lone `}` and `%` are literal, and a placeholder/argument mismatch or a missing `format` native declaration is error 126. It lowers to the script's own `format` native writing into a compiler-generated 512-cell buffer per expression. Minor +1 for the addition; the branch was renamed from `neon` to `gato` in the same version by the owner's decision. Build 61 is the cumulative Actions run count at the snapshot: 49 runs of the pre-fork repository plus 12 runs of the recreated public fork; the runs its own push creates do not rewrite it.
+
 ## Commit to version attribution
 
 | Commit | Version |
@@ -61,6 +63,7 @@ Current Gato version: **2.1.7.58**
 | Reserved hook keywords (incompatible break) | 2.0.6.54 |
 | Native inline closures + rename to Gato | 2.1.6.56 |
 | Closure misuse errors 124/125 + slim README | 2.1.7.58 |
+| String templates `"{}".format(...)` + branch rename to `gato` | 2.2.7.61 |
 
 Build is the cumulative GitHub Actions run count of this fork at
 each point of the real timeline, taken from the numbered workflow

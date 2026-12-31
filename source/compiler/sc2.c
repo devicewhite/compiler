@@ -2162,7 +2162,7 @@ static const unsigned char *unpackedstring(const unsigned char *lptr,int *flags)
         *flags |= STRINGIZE;
         brackets=0;
       } else if (*lptr==')' || *lptr==',' || *lptr=='}' || *lptr==';' ||
-                 *lptr==':' || *lptr=='\r' || *lptr=='\n') {
+                 *lptr==':' || *lptr=='.' || *lptr=='\r' || *lptr=='\n') {
         break;
       } else if (*lptr!=' ' && *lptr!='\t') {
         sc_error(1,"-string end-","-identifier-");
@@ -2227,7 +2227,7 @@ static const unsigned char *unpackedstring(const unsigned char *lptr,int *flags)
   litadd(0);
 
   if (*lptr==',' || *lptr==')' || *lptr=='}' || *lptr==';' ||
-      *lptr==':' || *lptr=='\n' || *lptr=='\r')
+      *lptr==':' || *lptr=='.' || *lptr=='\n' || *lptr=='\r')
     lptr=stringize;           /* backtrack to end of last string for closing " */
   return lptr;
 }
@@ -2262,7 +2262,7 @@ static const unsigned char *packedstring(const unsigned char *lptr,int *flags)
         brackets=0;
         *flags |= STRINGIZE;
       } else if (*lptr==')' || *lptr==',' || *lptr=='}' || *lptr==';' ||
-                 *lptr==':' || *lptr=='\r' || *lptr=='\n') {
+                 *lptr==':' || *lptr=='.' || *lptr=='\r' || *lptr=='\n') {
         break;
       } else if (*lptr!=' ' && *lptr!='\t') {
         sc_error(1,"-string end-","-identifier-");
@@ -2310,6 +2310,8 @@ static const unsigned char *packedstring(const unsigned char *lptr,int *flags)
       } /* if (*flags & STRINGIZE) */
     }
     c=litchar(&lptr,*flags);     /* litchar() alters "lptr" */
+    if (c==(ucell)FORMAT_ESCAPED_BRACE)
+      c='{';            /* packed strings cannot carry the sentinel */
     if (c>=(ucell)(1 << sCHARBITS))
       sc_error(43);                /* character constant exceeds range */
     val |= (c << 8*i);
@@ -2342,9 +2344,30 @@ static const unsigned char *packedstring(const unsigned char *lptr,int *flags)
   /* does the equivalent of `litadd(val)`.  But I've not tested that. */
 
   if (*lptr==',' || *lptr==')' || *lptr=='}' || *lptr==';' ||
-      *lptr==':' || *lptr=='\n' || *lptr=='\r')
+      *lptr==':' || *lptr=='.' || *lptr=='\n' || *lptr=='\r')
     lptr=stringize;     /* backtrack to end of last string for closing " */
   return lptr;
+}
+
+/* Gato ".format": an escaped "\{" sits in the literal queue as
+ * FORMAT_ESCAPED_BRACE. Keep the sentinel only when ".format"
+ * follows the closing quote; everywhere else it is a plain '{'. */
+static void format_brace_fixup(const unsigned char *after,int start)
+{
+  const unsigned char *ptr=after;
+  int i;
+  while (*ptr==' ' || *ptr=='\t')
+    ptr++;
+  if (*ptr=='.') {
+    ptr++;
+    while (*ptr==' ' || *ptr=='\t')
+      ptr++;
+    if (strncmp((char*)ptr,"format",6)==0 && !alphanum(ptr[6]))
+      return;                   /* template: keep the sentinel */
+  } /* if */
+  for (i=start; i<litidx; i++)
+    if (litq[i]==FORMAT_ESCAPED_BRACE)
+      litq[i]='{';
 }
 
 /*  lex(lexvalue,lexsym)        Lexical Analysis
@@ -2534,6 +2557,7 @@ SC_FUNC int lex(cell *lexvalue,char **lexsym)
       lptr+=1;          /* skip final quote */
     else if (!(stringflags & STRINGIZE))
       sc_error(37);        /* invalid (non-terminated) string */
+    format_brace_fixup(lptr,(int)*lexvalue);
   } else if ((*lptr=='!' && (*(lptr+1)=='\"' || *(lptr+1)=='#'))
              || (*lptr=='!' && *(lptr+1)==sc_ctrlchar && (*(lptr+2)=='\"'  || *(lptr+2)=='#'))
              || (*lptr==sc_ctrlchar && *(lptr+1)=='!' && (*(lptr+2)=='\"'  || *(lptr+2)=='#')))
@@ -2561,6 +2585,7 @@ SC_FUNC int lex(cell *lexvalue,char **lexsym)
       lptr+=1;          /* skip final quote */
     else if (!(stringflags & STRINGIZE))
       sc_error(37);        /* invalid (non-terminated) string */
+    format_brace_fixup(lptr,(int)*lexvalue);
   } else if (*lptr=='\'') {             /* character literal */
     lptr+=1;            /* skip quote */
     _lextok=tNUMBER;
@@ -2976,6 +3001,10 @@ static cell litchar(const unsigned char **lptr,int flags)
       case '"':         /* \" == " (single quote) */
       case '%':         /* \% == % (percent) */
         c=*cptr;
+        cptr+=1;
+        break;
+      case '{':         /* \{ == escaped brace, for ".format" templates */
+        c=FORMAT_ESCAPED_BRACE;
         cptr+=1;
         break;
       case '#':

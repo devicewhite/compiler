@@ -1057,10 +1057,47 @@ static cell AMX_NATIVE_CALL n_strformat(AMX *amx,const cell *params)
 }
 
 
+/* format(dest[], size, const format[], {Float,_}:...)
+ * The open.mp/SA-MP spelling of strformat() without the pack flag;
+ * registered here so the compiler test runner can execute scripts
+ * that use the Gato ".format" syntax, which lowers to this native.
+ */
+static cell AMX_NATIVE_CALL n_format(AMX *amx,const cell *params)
+{
+  #if defined AMX_NOSTRFMT
+    (void)amx;
+    (void)params;
+    return 0;
+  #else
+    cell *cstr;
+    AMX_FMTINFO info;
+    TCHAR output[MAX_FORMATSTR];
+
+    memset(&info,0,sizeof info);
+    info.params=params+4;
+    info.numparams=(int)(params[0]/sizeof(cell))-3;
+    info.skip=0;
+    info.length=MAX_FORMATSTR;
+    info.f_putstr=str_putstr;
+    info.f_putchar=str_putchar;
+    info.user=output;
+    output[0] = __T('\0');
+
+    amx_GetAddr(amx,params[3],&cstr);
+    amx_printstring(amx,cstr,&info);
+
+    amx_GetAddr(amx,params[1],&cstr);
+    amx_SetString(cstr,(char*)output,0,sizeof(TCHAR)>1,(int)params[2]);
+    return 1;
+  #endif
+}
+
+
 #if defined __cplusplus
   extern "C"
 #endif
 const AMX_NATIVE_INFO string_Natives[] = {
+  { "format",    n_format },
   { "ispacked",  n_ispacked },
   { "memcpy",    n_memcpy },
   { "strcat",    n_strcat },

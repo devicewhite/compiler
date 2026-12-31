@@ -1,0 +1,19 @@
+{
+  'test_type': 'runtime',
+  'output': """
+nivel=8
+
+DeviceBlack tem 42.500000 de hp e nivel 9
+
+conjunto={total} 100% } 7
+
+a=1 | b=2
+
+sem placeholder
+
+{literal}
+
+format_basic.amx returns 0
+  """,
+  'should_fail': False
+}
